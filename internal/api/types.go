@@ -284,8 +284,9 @@ type RunSummary struct {
 // time or "indefinite". In "tasks.create" an empty PromptFile means
 // prompts/<id>.md, and Enabled and the policy fields take their defaults
 // only when the client sends them (the TUI form always sends every field).
-// The exception is DoneWhen: empty means "idle", so a client that predates
-// it keeps working.
+// The exception is DoneWhen: empty means "idle" in "tasks.create" and keeps
+// the task's current value in "tasks.update", so a client that predates it
+// keeps working without resetting "exit" back to "idle".
 type TaskDef struct {
 	ID          string            `json:"id"`
 	Name        string            `json:"name,omitempty"`

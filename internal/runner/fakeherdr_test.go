@@ -25,6 +25,12 @@ type sample struct {
 	// atPrompt is what `pane process-info` says while this sample is
 	// current: the shell's own process group is in the foreground.
 	atPrompt bool
+	// processInfo, when non-nil, overrides the default `pane process-info`
+	// payload while this sample is current (for missing or zero pids).
+	processInfo *herdr.PaneProcessInfo
+	// processInfoErr, when non-nil, makes `pane process-info` fail while
+	// this sample is current.
+	processInfoErr error
 }
 
 var (
@@ -360,9 +366,18 @@ func (f *fakeHerdr) Exec(_ context.Context, argv []string, _ io.Reader) ([]byte,
 		if !found {
 			return nil, herdrErr(herdr.CodePaneNotFound)
 		}
+		cur := p.current()
+		if cur.processInfoErr != nil {
+			return nil, cur.processInfoErr
+		}
+		if cur.processInfo != nil {
+			pi := *cur.processInfo
+			pi.PaneID = p.id
+			return ok(herdr.PaneProcessInfoResult{Type: "pane_process_info", ProcessInfo: pi})
+		}
 		pid, fg := uint32(100), uint32(200)
 		// A pane nothing was typed into is a shell at its prompt.
-		if p.command == "" || p.current().atPrompt {
+		if p.command == "" || cur.atPrompt {
 			fg = pid
 		}
 		return ok(herdr.PaneProcessInfoResult{Type: "pane_process_info", ProcessInfo: herdr.PaneProcessInfo{

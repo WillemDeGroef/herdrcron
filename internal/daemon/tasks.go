@@ -239,6 +239,15 @@ func (d *daemon) tasksUpdate(ctx context.Context, params json.RawMessage) (any, 
 		return nil, &api.Error{Code: api.CodeVersionMismatch,
 			Message: fmt.Sprintf("task %s changed since it was read; read it again", p.ID)}
 	}
+	if p.Task.DoneWhen == "" {
+		// A client that predates done_when omits the field; keep the task's
+		// existing value instead of silently resetting exit back to idle.
+		if old.Err == nil {
+			p.Task.DoneWhen = old.Task.DoneWhen
+		} else if lt, _ := config.ReadTaskLenient(old.File); slices.Contains(config.EnumValues("done_when"), lt.DoneWhen) {
+			p.Task.DoneWhen = lt.DoneWhen
+		}
+	}
 	t, fe := d.draft(p.Task, p.Prompt)
 	if t.ID != p.ID {
 		fe["id"] = []string{fmt.Sprintf("id cannot change (task %q)", p.ID)}

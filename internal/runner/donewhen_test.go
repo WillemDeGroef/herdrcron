@@ -1,11 +1,13 @@
 package runner_test
 
 import (
+	"errors"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/WillemDeGroef/herdrcron/internal/config"
+	"github.com/WillemDeGroef/herdrcron/internal/herdr"
 	"github.com/WillemDeGroef/herdrcron/internal/store"
 )
 
@@ -88,5 +90,52 @@ func TestDoneWhenIdleEndsOnTwoIdlePolls(t *testing.T) {
 		if !slices.Equal(got, []string{"running", "running", "done"}) {
 			t.Errorf("done_when %q: statuses = %v, want running, running, done", v, got)
 		}
+	}
+}
+
+// In exit mode, a process-info error or missing/zero pid fields must keep
+// the run running instead of ending it prematurely.
+func TestDoneWhenExitStaysRunningWhenProcessInfoErrorsOrLacksPIDs(t *testing.T) {
+	e := newEnv(t)
+	pid, zero := uint32(100), uint32(0)
+	errIdle := idle
+	errIdle.processInfoErr = errors.New("process-info unavailable")
+	noShellPID := idle
+	noShellPID.processInfo = &herdr.PaneProcessInfo{ForegroundProcessGroupID: &pid}
+	noFG := idle
+	noFG.processInfo = &herdr.PaneProcessInfo{ShellPID: &pid}
+	zeroPIDs := doneS
+	zeroPIDs.processInfo = &herdr.PaneProcessInfo{ShellPID: &zero, ForegroundProcessGroupID: &zero}
+
+	e.herdr.script(working, errIdle, noShellPID, noFG, zeroPIDs, shell)
+	run := e.start(exitTask())
+
+	got := e.statuses(run.ID, 5)
+	if slices.ContainsFunc(got, func(s string) bool { return s != store.StatusRunning }) {
+		t.Fatalf("statuses = %v, want running while process-info fails or lacks valid pids", got)
+	}
+	if !e.herdr.tabOpen(run.HerdrTab) {
+		t.Fatalf("tab closed while process-info was unavailable")
+	}
+	if got := e.poll(run.ID); got != store.StatusDone {
+		t.Fatalf("status after shell returned = %s, want done", got)
+	}
+}
+
+// In exit mode, done/unknown with a live agent stay running, a blocked run
+// returns to running when the agent goes idle/done, and a stale done with
+// the shell back in the foreground ends done.
+func TestDoneWhenExitHandlesDoneUnknownAndBlockedTransitions(t *testing.T) {
+	e := newEnv(t)
+	unknownAgent := sample{status: herdr.AgentStatusUnknown, agent: "claude"}
+	staleDone := doneS
+	staleDone.atPrompt = true
+	e.herdr.script(working, blocked, idle, doneS, unknownAgent, working, doneS, staleDone)
+	run := e.start(exitTask())
+
+	got := e.statuses(run.ID, 8)
+	want := []string{"running", "blocked", "running", "running", "running", "running", "running", "done"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("statuses = %v, want %v", got, want)
 	}
 }

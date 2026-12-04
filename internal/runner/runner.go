@@ -977,11 +977,11 @@ func (r *Runner) livePane(runID string) (store.Run, *targetState, error) {
 }
 
 // PollTarget runs step 7 once for every active run on the target: one
-// `herdr pane list` covers them all. Panes without an agent get one
-// `pane process-info` each, to see whether the command has ended. Runs
-// being stopped are skipped: the stop decides their end. A target that
-// answers gets the stops finished that could not reach it before, and the
-// tabs of lost creates closed.
+// `herdr pane list` covers them all. Panes without an agent, and idle/done
+// panes of done_when: exit runs, get one `pane process-info` each, to see
+// whether the command has ended. Runs being stopped are skipped: the stop
+// decides their end. A target that answers gets the stops finished that
+// could not reach it before, and the tabs of lost creates closed.
 func (r *Runner) PollTarget(ctx context.Context, name string) {
 	r.pollTarget(ctx, name)
 	r.resumeCleanups(name)
@@ -1162,7 +1162,7 @@ func (r *Runner) shellAtPrompt(ctx context.Context, ts *targetState, a *activeRu
 	}
 	a.promptSamples++
 	atPrompt := info.ShellPID != nil && info.ForegroundProcessGroupID != nil &&
-		*info.ShellPID == *info.ForegroundProcessGroupID
+		*info.ShellPID > 0 && *info.ShellPID == *info.ForegroundProcessGroupID
 	return atPrompt && (a.promptSamples > 1 || a.sawAgent)
 }
 
