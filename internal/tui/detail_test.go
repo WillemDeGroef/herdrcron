@@ -35,7 +35,7 @@ func coordinatorDetail() api.TaskDetail {
 			Schedule: "*/30 * * * *", Timezone: "Europe/Brussels", Enabled: true,
 			Agent:      api.AgentDef{Command: "claude", Args: []string{"--model", "opus"}},
 			PromptFile: "prompts/factory-coordinator.md", Timeout: "45m",
-			Overlap: "skip", Missed: "run_once", OnDone: "close", OnBlocked: "notify",
+			Overlap: "skip", Missed: "run_once", DoneWhen: "exit", OnDone: "close", OnBlocked: "notify",
 			Env: map[string]string{"GH_TOKEN": "s3cr3t-value", "FACTORY_MODE": "full"},
 		},
 		Version: "v1",
@@ -60,7 +60,7 @@ func TestDetailShowsDefinition(t *testing.T) {
 	view := finalView(t, tm)
 	for _, s := range []string{
 		"Factory coordinator", "vps", "*/30 * * * *", "Europe/Brussels", "claude --model opus",
-		"prompts/factory-coordinator.md", "45m", "skip", "run_once", "close", "notify",
+		"prompts/factory-coordinator.md", "45m", "skip", "run_once", "done when     exit", "close", "notify",
 		"FACTORY_MODE", "GH_TOKEN", "running",
 	} {
 		if !strings.Contains(view, s) {

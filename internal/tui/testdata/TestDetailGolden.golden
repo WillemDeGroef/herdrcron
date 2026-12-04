@@ -12,6 +12,7 @@
   timeout       45m
   overlap       skip
   missed        run_once
+  done when     exit
   on done       close
   on blocked    notify
   env           FACTORY_MODE GH_TOKEN

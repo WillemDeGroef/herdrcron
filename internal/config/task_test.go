@@ -355,3 +355,36 @@ func TestParseErrorsDoNotEchoValues(t *testing.T) {
 		t.Errorf("want the line number kept: %v", e.Err)
 	}
 }
+
+func TestDoneWhenValues(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		yaml    string
+		want    string
+		wantErr string
+	}{
+		{name: "omitted defaults to idle", yaml: "", want: "idle"},
+		{name: "idle", yaml: "done_when: idle\n", want: "idle"},
+		{name: "exit", yaml: "done_when: exit\n", want: "exit"},
+		{name: "unknown", yaml: "done_when: later\n", wantErr: "done_when"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.task("peppol-sh-deps.yaml", validTask+tc.yaml)
+			f.prompt("peppol-sh-deps.md")
+			e := f.only()
+			if tc.wantErr != "" {
+				if e.Err == nil || !strings.Contains(e.Err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want one about %q", e.Err, tc.wantErr)
+				}
+				return
+			}
+			if e.Err != nil {
+				t.Fatalf("unexpected error: %v", e.Err)
+			}
+			if e.Task.DoneWhen != tc.want {
+				t.Errorf("done_when = %q, want %q", e.Task.DoneWhen, tc.want)
+			}
+		})
+	}
+}

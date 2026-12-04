@@ -22,7 +22,7 @@ func newTaskDef() api.TaskDef {
 	return api.TaskDef{
 		ID: "fresh", Name: "Fresh task", Target: "local", Cwd: "/tmp/fresh", Schedule: "0 7 * * 1",
 		Enabled: true, Agent: api.AgentDef{Command: "claude", Args: []string{"--permission-mode", "acceptEdits"}},
-		Timeout: "2h", Overlap: "skip", Missed: "run_once", OnDone: "keep_tab", OnBlocked: "notify",
+		Timeout: "2h", Overlap: "skip", Missed: "run_once", DoneWhen: "idle", OnDone: "keep_tab", OnBlocked: "notify",
 		Env: map[string]string{"FOO": "007"},
 	}
 }
@@ -143,6 +143,75 @@ func TestTasksCreateReturnsValidationErrorsPerField(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(p.TasksDir()); len(entries) != 3 {
 		t.Errorf("tasks dir has %d files after a refused create, want 3", len(entries))
+	}
+}
+
+func TestTasksCreateCarriesDoneWhen(t *testing.T) {
+	p := setupUTC(t)
+	c := startWith(t, p, daemon.Options{Version: "test", Clock: clock.NewFake(noon), Targets: fakeTargets()})
+	def := newTaskDef()
+	def.DoneWhen = "exit"
+	got := call[api.TaskDetail](t, c, api.MethodTasksCreate, api.TaskWriteParams{Task: def, Prompt: "x"})
+	if got.Task.DoneWhen != "exit" {
+		t.Errorf("done_when = %q, want exit", got.Task.DoneWhen)
+	}
+	if f := taskFile(t, p, "fresh"); !strings.Contains(f, "done_when: exit") {
+		t.Errorf("task file lacks done_when: exit:\n%s", f)
+	}
+}
+
+func TestTasksCreateDefaultsAMissingDoneWhenToIdle(t *testing.T) {
+	p := setupUTC(t)
+	c := startWith(t, p, daemon.Options{Version: "test", Clock: clock.NewFake(noon), Targets: fakeTargets()})
+	def := newTaskDef() // an older client: no done_when
+	def.DoneWhen = ""
+	got := call[api.TaskDetail](t, c, api.MethodTasksCreate, api.TaskWriteParams{Task: def, Prompt: "x"})
+	if got.Task.DoneWhen != "idle" {
+		t.Errorf("done_when = %q, want idle", got.Task.DoneWhen)
+	}
+}
+
+func TestTasksCreateRefusesAnUnknownDoneWhen(t *testing.T) {
+	p := setupUTC(t)
+	c := startWith(t, p, daemon.Options{Version: "test", Clock: clock.NewFake(noon), Targets: fakeTargets()})
+	def := newTaskDef()
+	def.DoneWhen = "never"
+	err := c.Call(context.Background(), api.MethodTasksCreate, api.TaskWriteParams{Task: def, Prompt: "x"}, nil)
+	if f := fieldErrors(t, rpcErr(t, err, api.CodeValidation)); len(f["done_when"]) == 0 {
+		t.Errorf("field errors = %v, want one for done_when", f)
+	}
+}
+
+func TestTasksUpdatePreservesDoneWhenWhenOmitted(t *testing.T) {
+	p := setupUTC(t)
+	c := startWith(t, p, daemon.Options{Version: "test", Clock: clock.NewFake(noon), Targets: fakeTargets()})
+	def := newTaskDef()
+	def.DoneWhen = "exit"
+	created := call[api.TaskDetail](t, c, api.MethodTasksCreate, api.TaskWriteParams{Task: def, Prompt: "x"})
+
+	// An older client that predates done_when sends "" on update: keep "exit".
+	upd := created.Task
+	upd.Name = "Renamed"
+	upd.DoneWhen = ""
+	got := call[api.TaskDetail](t, c, api.MethodTasksUpdate,
+		api.TaskWriteParams{ID: "fresh", Version: created.Version, Task: upd, Prompt: "x"})
+	if got.Task.DoneWhen != "exit" {
+		t.Fatalf("done_when after omitted update = %q, want exit", got.Task.DoneWhen)
+	}
+	if f := taskFile(t, p, "fresh"); !strings.Contains(f, "done_when: exit") {
+		t.Errorf("task file lost done_when: exit:\n%s", f)
+	}
+
+	// An explicit "idle" still switches it back and removes the key for rollback.
+	upd = got.Task
+	upd.DoneWhen = "idle"
+	got = call[api.TaskDetail](t, c, api.MethodTasksUpdate,
+		api.TaskWriteParams{ID: "fresh", Version: got.Version, Task: upd, Prompt: "x"})
+	if got.Task.DoneWhen != "idle" {
+		t.Fatalf("done_when after idle update = %q, want idle", got.Task.DoneWhen)
+	}
+	if f := taskFile(t, p, "fresh"); strings.Contains(f, "done_when") {
+		t.Errorf("task file still has done_when after switching to idle:\n%s", f)
 	}
 }
 

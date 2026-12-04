@@ -14,6 +14,7 @@
   timeout       2h
   overlap       skip
   missed        run_once
+  done when     idle  the run is done when the agent goes idle
   on done       close_tab
   on blocked    notify
   env           FOO=bar

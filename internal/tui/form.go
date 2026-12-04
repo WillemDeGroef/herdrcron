@@ -74,9 +74,16 @@ type formState struct {
 var (
 	overlapValues   = config.EnumValues("overlap")
 	missedValues    = config.EnumValues("missed")
+	doneWhenValues  = config.EnumValues("done_when")
 	onDoneValues    = config.EnumValues("on_done")
 	onBlockedValues = config.EnumValues("on_blocked")
 )
+
+// doneWhenNotes say what each done_when value means, next to its picker.
+var doneWhenNotes = map[string]string{
+	"idle": "the run is done when the agent goes idle",
+	"exit": `the run is done only when the agent process exits (for prompts that end with "Then exit.")`,
+}
 
 // Form messages. Each carries the form's seq.
 type (
@@ -105,7 +112,7 @@ type (
 func (m Model) newTask() api.TaskDef {
 	d := config.NewTask("")
 	def := api.TaskDef{Enabled: d.Enabled, Overlap: d.Overlap, Missed: d.Missed,
-		OnDone: d.OnDone, OnBlocked: d.OnBlocked, Target: config.LocalTarget,
+		DoneWhen: d.DoneWhen, OnDone: d.OnDone, OnBlocked: d.OnBlocked, Target: config.LocalTarget,
 		Agent:   api.AgentDef{Command: d.Agent.Command, Args: d.Agent.Args},
 		Timeout: config.FormatDuration(d.Timeout.Duration)}
 	if len(m.status.Targets) > 0 {
@@ -171,6 +178,10 @@ func (m Model) buildForm(def api.TaskDef, prompt, version string, editing bool) 
 	}
 	id := text("id", "id", def.ID)
 	id.fixed = editing
+	doneWhen := def.DoneWhen
+	if doneWhen == "" { // a daemon that predates done_when
+		doneWhen = config.DefaultTask("").DoneWhen
+	}
 	fields := []formField{
 		id,
 		text("name", "name", def.Name),
@@ -186,6 +197,7 @@ func (m Model) buildForm(def api.TaskDef, prompt, version string, editing bool) 
 		text("timeout", "timeout", def.Timeout),
 		pick("overlap", "overlap", overlapValues, def.Overlap),
 		pick("missed", "missed", missedValues, def.Missed),
+		pick("done_when", "done when", doneWhenValues, doneWhen),
 		pick("on_done", "on done", onDoneValues, def.OnDone),
 		pick("on_blocked", "on blocked", onBlockedValues, def.OnBlocked),
 		text("env", "env", envText(def.Env)),
@@ -281,7 +293,7 @@ func (s formState) def() (api.TaskDef, map[string][]string) {
 		Enabled: s.field("enabled").on, PausedUntil: strings.TrimSpace(s.get("paused_until")),
 		Agent:      api.AgentDef{Command: strings.TrimSpace(s.get("agent.command"))},
 		PromptFile: strings.TrimSpace(s.get("prompt_file")), Timeout: strings.TrimSpace(s.get("timeout")),
-		Overlap: s.get("overlap"), Missed: s.get("missed"), OnDone: s.get("on_done"), OnBlocked: s.get("on_blocked"),
+		Overlap: s.get("overlap"), Missed: s.get("missed"), DoneWhen: s.get("done_when"), OnDone: s.get("on_done"), OnBlocked: s.get("on_blocked"),
 	}
 	args, err := splitWords(s.get("agent.args"))
 	if err != nil {
@@ -708,14 +720,19 @@ func promptSummary(p string) string {
 	return fmt.Sprintf("%q (%s)  enter edits it in the editor", first, n)
 }
 
-// fieldNote is what shows after a field: its errors, or for the schedule
-// the next fire times.
+// fieldNote is what shows after a field: its errors, for the schedule the
+// next fire times, or for done_when what the chosen value means.
 func (m Model) fieldNote(f formField) string {
 	if errs := m.form.errs[f.key]; len(errs) > 0 {
 		return m.st.critical.Render("✗ " + strings.Join(errs, "; "))
 	}
-	if f.key == "schedule" {
+	switch f.key {
+	case "schedule":
 		return m.schedulePreview()
+	case "done_when":
+		if note := doneWhenNotes[f.value()]; note != "" {
+			return m.st.dim.Render(note)
+		}
 	}
 	return ""
 }

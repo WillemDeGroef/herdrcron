@@ -33,6 +33,7 @@ type Task struct {
 	Timeout     Duration          `yaml:"timeout"`
 	Overlap     string            `yaml:"overlap"`
 	Missed      string            `yaml:"missed"`
+	DoneWhen    string            `yaml:"done_when"`
 	OnDone      string            `yaml:"on_done"`
 	OnBlocked   string            `yaml:"on_blocked"`
 	Env         map[string]string `yaml:"env"`
@@ -117,12 +118,13 @@ var idPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 var enums = map[string][]string{
 	"overlap":    {"skip", "queue", "parallel"},
 	"missed":     {"skip", "run_once"},
+	"done_when":  {"idle", "exit"},
 	"on_done":    {"keep_tab", "close_tab"},
 	"on_blocked": {"notify", "stop"},
 }
 
 // EnumValues returns the values a task's enum field accepts (overlap,
-// missed, on_done or on_blocked), or nil for any other field.
+// missed, done_when, on_done or on_blocked), or nil for any other field.
 func EnumValues(field string) []string { return slices.Clone(enums[field]) }
 
 // LoadTasks reads every tasks/*.yaml file under configDir and validates it
@@ -227,7 +229,7 @@ func versionPromptPath(e TaskEntry, taskBytes []byte, configDir string) string {
 // and the default prompt file, prompts/<id>.md.
 func DefaultTask(id string) Task {
 	return Task{
-		ID: id, Enabled: true, Overlap: "skip", Missed: "run_once", OnDone: "close_tab", OnBlocked: "notify",
+		ID: id, Enabled: true, Overlap: "skip", Missed: "run_once", DoneWhen: "idle", OnDone: "close_tab", OnBlocked: "notify",
 		PromptFile: defaultPromptFile(id),
 	}
 }
@@ -357,7 +359,7 @@ func validate(t Task, fileID, configDir string, cfg Config, draft bool) error {
 		e.add("paused_until", err.Error())
 	}
 	for _, f := range []struct{ key, val string }{
-		{"overlap", t.Overlap}, {"missed", t.Missed}, {"on_done", t.OnDone}, {"on_blocked", t.OnBlocked},
+		{"overlap", t.Overlap}, {"missed", t.Missed}, {"done_when", t.DoneWhen}, {"on_done", t.OnDone}, {"on_blocked", t.OnBlocked},
 	} {
 		if !slices.Contains(enums[f.key], f.val) {
 			e.add(f.key, fmt.Sprintf("%s %q must be one of %s", f.key, f.val, strings.Join(enums[f.key], ", ")))

@@ -76,6 +76,7 @@ prompt_file: prompts/peppol-sh-deps.md
 timeout: 2h                   # Go duration; run is stopped after this
 overlap: skip                 # skip | queue | parallel
 missed: run_once              # skip | run_once
+done_when: idle               # idle (default) | exit; see Run steps, step 7
 on_done: close_tab            # close_tab (default) | keep_tab
 on_blocked: notify            # notify | stop
 env:                          # optional extra env vars for the agent
@@ -166,7 +167,8 @@ A `herdr` package on top of `Target` wraps the herdr CLI commands and parses JSO
 7. Track: poll every 15 s (`poll_interval`) with one call that returns the pane list and agent status for all active runs on that target. Map status:
    - `working` → `running`.
    - `blocked` → `blocked`; on the first change, notify (see Configuration). With `on_blocked: stop`, stop the run.
-   - `done` or `idle` for 2 polls in a row (debounce) → `done`.
+   - `done` or `idle` for 2 polls in a row (debounce) → `done`. This is `done_when: idle`, the default.
+   - With `done_when: exit`, `done` or `idle` alone keeps the run `running`: the agent may only be waiting on background subagents, a wakeup or a background task. The run ends `done` when a `pane process-info` sample shows the shell back in the foreground, so the agent process has exited, whether herdr still reports the agent `idle` or no agent at all. An agent that exits is then `done`, not `failed`, even one that crashed or was ended with `/exit`: herdrcron cannot tell those apart from a clean exit. The timeout still applies. Use it for prompts that end with "Then exit."
    - Pane gone → `lost`. (For herdr 0.9.1, `docs/herdr-findings.md` also ends a run `lost` when a restarted herdr server restored its pane id as a new shell.)
    - Unknown or no status (no herdr agent integration) → stay `running`; the timeout still applies. (For herdr 0.9.1, `docs/herdr-findings.md` ends a run whose `agent` is absent when a later `pane process-info` sample shows the shell back in the foreground.)
 8. Timeout: when `started_at + timeout` passes, stop the run (step 10) with status `timeout`.
