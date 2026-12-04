@@ -1097,6 +1097,15 @@ func (r *Runner) track(ctx context.Context, ts *targetState, a *activeRun, p her
 	}
 	status := a.run.Status
 	switch {
+	case hasAgent && (p.AgentStatus == herdr.AgentStatusIdle || p.AgentStatus == herdr.AgentStatusDone) && a.task.DoneWhen == "exit":
+		// done_when: exit. An idle agent may only be waiting on subagents,
+		// a wakeup or a background task: the run ends when its process has
+		// exited, even while herdr still reports it idle.
+		a.idlePolls, status = 0, store.StatusRunning
+		if r.shellAtPrompt(ctx, ts, a) {
+			r.finish(ctx, ts, a, store.StatusDone, "")
+			return
+		}
 	case hasAgent && (p.AgentStatus == herdr.AgentStatusIdle || p.AgentStatus == herdr.AgentStatusDone):
 		a.idlePolls++
 		if a.idlePolls >= donePolls {
@@ -1110,7 +1119,8 @@ func (r *Runner) track(ctx context.Context, ts *targetState, a *activeRun, p her
 	case !hasAgent:
 		a.idlePolls = 0
 		if r.shellAtPrompt(ctx, ts, a) {
-			if a.sawAgent {
+			// With done_when: exit, the agent exiting is how a run ends.
+			if a.sawAgent && a.task.DoneWhen != "exit" {
 				r.finish(ctx, ts, a, store.StatusFailed, "agent exited")
 			} else {
 				r.finish(ctx, ts, a, store.StatusDone, "")

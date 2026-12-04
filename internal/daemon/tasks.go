@@ -646,7 +646,7 @@ func taskDef(t config.Task) api.TaskDef {
 		ID: t.ID, Name: t.Name, Target: t.Target, Cwd: t.Cwd, Schedule: t.Schedule, Timezone: t.Timezone,
 		Enabled: t.Enabled, PausedUntil: t.PausedUntil,
 		Agent:      api.AgentDef{Command: t.Agent.Command, Args: t.Agent.Args},
-		PromptFile: t.PromptFile, Overlap: t.Overlap, Missed: t.Missed, OnDone: t.OnDone, OnBlocked: t.OnBlocked,
+		PromptFile: t.PromptFile, Overlap: t.Overlap, Missed: t.Missed, DoneWhen: t.DoneWhen, OnDone: t.OnDone, OnBlocked: t.OnBlocked,
 		Env: t.Env,
 	}
 	if t.Timeout.Duration > 0 {
@@ -662,11 +662,14 @@ func taskFromDef(def api.TaskDef) (config.Task, error) {
 		ID: def.ID, Name: def.Name, Target: def.Target, Cwd: def.Cwd, Schedule: def.Schedule, Timezone: def.Timezone,
 		Enabled: def.Enabled, PausedUntil: def.PausedUntil,
 		Agent:      config.Agent{Command: def.Agent.Command, Args: def.Agent.Args},
-		PromptFile: def.PromptFile, Overlap: def.Overlap, Missed: def.Missed, OnDone: def.OnDone, OnBlocked: def.OnBlocked,
+		PromptFile: def.PromptFile, Overlap: def.Overlap, Missed: def.Missed, DoneWhen: def.DoneWhen, OnDone: def.OnDone, OnBlocked: def.OnBlocked,
 		Env: def.Env,
 	}
 	if t.PromptFile == "" {
 		t.PromptFile = config.DefaultTask(t.ID).PromptFile
+	}
+	if t.DoneWhen == "" { // a client that predates done_when
+		t.DoneWhen = config.DefaultTask(t.ID).DoneWhen
 	}
 	if def.Timeout == "" {
 		return t, nil

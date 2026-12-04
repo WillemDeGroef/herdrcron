@@ -191,6 +191,7 @@ func taskFields(t Task) []field {
 		{key: "timeout", value: str(FormatDuration(t.Timeout.Duration))},
 		{key: "overlap", value: str(t.Overlap)},
 		{key: "missed", value: str(t.Missed)},
+		{key: "done_when", value: str(t.DoneWhen)},
 		{key: "on_done", value: str(t.OnDone)},
 		{key: "on_blocked", value: str(t.OnBlocked)},
 		{key: "env", value: env},

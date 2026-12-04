@@ -46,7 +46,7 @@ func asValidationError(t *testing.T, err error) *config.ValidationError {
 func TestDefaultTask(t *testing.T) {
 	got := config.DefaultTask("nightly")
 	want := config.Task{
-		ID: "nightly", Enabled: true, Overlap: "skip", Missed: "run_once",
+		ID: "nightly", Enabled: true, Overlap: "skip", Missed: "run_once", DoneWhen: "idle",
 		OnDone: "close_tab", OnBlocked: "notify", PromptFile: filepath.Join("prompts", "nightly.md"),
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -80,11 +80,12 @@ func TestValidateReportsFieldErrors(t *testing.T) {
 	task.Missed = "x"
 	task.OnDone = "x"
 	task.OnBlocked = "x"
+	task.DoneWhen = "x"
 	ve := asValidationError(t, config.Validate(task, "other", f.dir, f.cfg))
 
 	byField := ve.ByField()
 	for _, field := range []string{"id", "target", "schedule", "timezone", "agent.command", "timeout",
-		"paused_until", "overlap", "missed", "on_done", "on_blocked"} {
+		"paused_until", "overlap", "missed", "done_when", "on_done", "on_blocked"} {
 		if len(byField[field]) != 1 {
 			t.Errorf("ByField()[%q] = %v, want one message", field, byField[field])
 		}
@@ -209,6 +210,7 @@ prompt_file: prompts/nightly.md
 timeout: 2h
 overlap: skip
 missed: run_once
+done_when: idle
 on_done: close_tab
 on_blocked: notify
 `
@@ -291,6 +293,7 @@ cwd: ~/src/peppol-sh
 paused_until: null
 overlap: skip
 missed: run_once
+done_when: idle
 on_done: close_tab
 on_blocked: notify
 `

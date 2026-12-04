@@ -51,6 +51,7 @@ const (
 	fTimeout
 	fOverlap
 	fMissed
+	fDoneWhen
 	fOnDone
 	fOnBlocked
 	fEnv
@@ -66,7 +67,7 @@ func peppolDetail() api.TaskDetail {
 			Schedule: "0 7 * * 1", Timezone: "Europe/Brussels", Enabled: true,
 			Agent:      api.AgentDef{Command: "claude", Args: []string{"--permission-mode", "acceptEdits", "--append-system-prompt", "be brief"}},
 			PromptFile: "prompts/peppol-sh-deps.md", Timeout: "2h",
-			Overlap: "skip", Missed: "run_once", OnDone: "close_tab", OnBlocked: "notify",
+			Overlap: "skip", Missed: "run_once", DoneWhen: "idle", OnDone: "close_tab", OnBlocked: "notify",
 			Env: map[string]string{"FOO": "bar"},
 		},
 		Prompt:  "Update the dependencies.\nRun the tests.\nOpen a PR.\n",
@@ -89,7 +90,7 @@ func TestNewFormCreatesWithDefaults(t *testing.T) {
 	want := api.TaskWriteParams{Task: api.TaskDef{
 		ID: "my-task", Target: "local", Schedule: "@daily", Enabled: true,
 		Agent: api.AgentDef{Command: "claude"}, Timeout: "2h",
-		Overlap: "skip", Missed: "run_once", OnDone: "close_tab", OnBlocked: "notify",
+		Overlap: "skip", Missed: "run_once", DoneWhen: "idle", OnDone: "close_tab", OnBlocked: "notify",
 	}}
 	if !reflect.DeepEqual(got[0], want) {
 		t.Fatalf("create params = %+v, want %+v", got[0], want)
@@ -273,14 +274,18 @@ func TestFormPickersToggleArgsAndEnv(t *testing.T) {
 	typeText(tm, `--a 'b c' "d\"e" f\ g`)
 	tabs(tm, fOverlap-fArgs)
 	tm.Send(ctrl(tea.KeyLeft)) // skip → parallel
-	tabs(tm, fOnDone-fOverlap)
+	tabs(tm, fDoneWhen-fOverlap)
+	tm.Send(key("space")) // idle → exit
+	waitText(t, tm, "the run is done only when the agent process exits")
+	tabs(tm, fOnDone-fDoneWhen)
 	tm.Send(key("space")) // close_tab → keep_tab
 	tabs(tm, fEnv-fOnDone)
 	typeText(tm, `FOO=1 BAR='x y'`)
 	tm.Send(ctrl(tea.KeyCtrlS))
 	p := waitCall(t, f, api.MethodTasksCreate, 1)[0].(api.TaskWriteParams)
 	finalView(t, tm)
-	if p.Task.Target != "vps" || p.Task.Enabled || p.Task.Overlap != "parallel" || p.Task.OnDone != "keep_tab" {
+	if p.Task.Target != "vps" || p.Task.Enabled || p.Task.Overlap != "parallel" ||
+		p.Task.DoneWhen != "exit" || p.Task.OnDone != "keep_tab" {
 		t.Errorf("task = %+v", p.Task)
 	}
 	if want := []string{"--a", "b c", `d"e`, "f g"}; !reflect.DeepEqual(p.Task.Agent.Args, want) {

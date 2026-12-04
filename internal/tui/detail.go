@@ -457,6 +457,7 @@ func (m Model) definitionLines() []string {
 		{"timeout", def.Timeout},
 		{"overlap", def.Overlap},
 		{"missed", def.Missed},
+		{"done when", def.DoneWhen},
 		{"on done", def.OnDone},
 		{"on blocked", def.OnBlocked},
 		{"env", strings.Join(keys, " ")},
