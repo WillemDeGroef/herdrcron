@@ -170,6 +170,12 @@ func taskFields(t Task) []field {
 			args.Content = append(args.Content, n)
 		}
 	}
+	// The default is left out, so a binary from before done_when, which
+	// rejects unknown keys, still loads the file after a rollback.
+	doneWhen := optional(t.DoneWhen)
+	if t.DoneWhen == "idle" {
+		doneWhen = nil
+	}
 	var env *yaml.Node
 	if len(t.Env) > 0 {
 		env = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
@@ -191,7 +197,7 @@ func taskFields(t Task) []field {
 		{key: "timeout", value: str(FormatDuration(t.Timeout.Duration))},
 		{key: "overlap", value: str(t.Overlap)},
 		{key: "missed", value: str(t.Missed)},
-		{key: "done_when", value: str(t.DoneWhen)},
+		{key: "done_when", value: doneWhen},
 		{key: "on_done", value: str(t.OnDone)},
 		{key: "on_blocked", value: str(t.OnBlocked)},
 		{key: "env", value: env},

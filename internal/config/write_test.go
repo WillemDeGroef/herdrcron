@@ -210,7 +210,6 @@ prompt_file: prompts/nightly.md
 timeout: 2h
 overlap: skip
 missed: run_once
-done_when: idle
 on_done: close_tab
 on_blocked: notify
 `
@@ -293,7 +292,6 @@ cwd: ~/src/peppol-sh
 paused_until: null
 overlap: skip
 missed: run_once
-done_when: idle
 on_done: close_tab
 on_blocked: notify
 `
@@ -518,5 +516,24 @@ func TestValidateRefusesAPromptFileAboveTheArgumentLimit(t *testing.T) {
 	ve := asValidationError(t, config.Validate(task, task.ID, f.dir, f.cfg))
 	if got := ve.ByField()["prompt_file"]; len(got) != 1 || !strings.Contains(got[0], "131071") {
 		t.Errorf("prompt_file = %v, want one error naming the 131071-byte limit", got)
+	}
+}
+
+func TestWriteTaskDoneWhen(t *testing.T) {
+	for v, want := range map[string]bool{"idle": false, "exit": true} {
+		path := filepath.Join(t.TempDir(), "nightly.yaml")
+		task := config.DefaultTask("nightly")
+		task.Target, task.Schedule = "local", "@daily"
+		task.Agent.Command = "claude"
+		task.Timeout = config.Duration{Duration: 2 * time.Hour}
+		task.DoneWhen = v
+		if err := config.WriteTask(path, task, true); err != nil {
+			t.Fatal(err)
+		}
+		// The default stays out of the file, so an older binary that
+		// rejects unknown keys still loads it.
+		if got := strings.Contains(readFile(t, path), "done_when: "+v+"\n"); got != want {
+			t.Errorf("done_when %s written = %v, want %v:\n%s", v, got, want, readFile(t, path))
+		}
 	}
 }
