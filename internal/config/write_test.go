@@ -519,6 +519,26 @@ func TestValidateRefusesAPromptFileAboveTheArgumentLimit(t *testing.T) {
 	}
 }
 
+// done_when: signal reserves the touch line, so a prompt that is legal for
+// idle can be over the argument limit once that line is appended.
+func TestValidateSignalPromptReservesRoomForTheTouchLine(t *testing.T) {
+	f := newFixture(t)
+	task := fullTask()
+	task.DoneWhen = "signal"
+	path := config.PromptPath(task.PromptFile, f.dir)
+	room := config.MaxPromptBytes - config.SignalPromptOverhead
+	writeFile(t, path, strings.Repeat("a", room))
+	if err := config.Validate(task, task.ID, f.dir, f.cfg); err != nil {
+		t.Fatalf("prompt of %d bytes with signal refused: %v", room, err)
+	}
+	writeFile(t, path, strings.Repeat("a", room+1))
+	ve := asValidationError(t, config.Validate(task, task.ID, f.dir, f.cfg))
+	got := ve.ByField()["prompt_file"]
+	if len(got) != 1 || !strings.Contains(got[0], "done_when: signal") || !strings.Contains(got[0], "131071") {
+		t.Errorf("prompt_file = %v, want one error naming the signal line and the 131071-byte limit", got)
+	}
+}
+
 func TestWriteTaskDoneWhen(t *testing.T) {
 	for v, want := range map[string]bool{"idle": false, "exit": true, "signal": true} {
 		path := filepath.Join(t.TempDir(), "nightly.yaml")

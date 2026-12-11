@@ -1,7 +1,11 @@
 package runner_test
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -110,6 +114,104 @@ func TestDoneWhenSignalCheckFailureKeepsRunning(t *testing.T) {
 	e.herdr.setFailExists(false)
 	if got := e.poll(run.ID); got != store.StatusDone {
 		t.Fatalf("status = %s, want done", got)
+	}
+}
+
+// The touch line's argument bytes are the budget validation reserves.
+func TestSignalLineOverheadMatchesThePromptBudget(t *testing.T) {
+	e := newEnv(t)
+	run := e.start(signalTask())
+	got := e.herdr.Files()["~/.cache/herdrcron/runs/"+run.ID+".md"]
+	if !strings.HasSuffix(string(got), ".\n") {
+		t.Fatalf("prompt file = %q, want the touch line to end with a newline", got)
+	}
+	// Command substitution drops that trailing newline.
+	overhead := len(got) - len(prompt) - 1
+	if overhead != config.SignalPromptOverhead {
+		t.Fatalf("touch line adds %d argument bytes, SignalPromptOverhead = %d", overhead, config.SignalPromptOverhead)
+	}
+}
+
+// A prompt that fits the limit on its own is refused once the touch line
+// would push the argument over it.
+func TestDoneWhenSignalRefusesAPromptPastTheArgumentLimit(t *testing.T) {
+	e := newEnv(t)
+	body := strings.Repeat("a", config.MaxPromptBytes-config.SignalPromptOverhead+1)
+	if err := os.WriteFile(filepath.Join(e.configDir, "prompts", "deps.md"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run, err := e.runner.Start(e.ctx, signalTask(), store.TriggerManual, time.Time{})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if run.Status != store.StatusFailed || !strings.Contains(run.ExitReason, "done_when: signal") {
+		t.Fatalf("run = %s %q, want failed because the signal line puts the prompt over the limit", run.Status, run.ExitReason)
+	}
+}
+
+// One run's marker check waiting out its timeout does not keep another
+// run on the same target from ending, and does not hold the lock Stop
+// needs.
+func TestSlowMarkerCheckDoesNotStallAnotherRunOrStop(t *testing.T) {
+	e := newEnv(t)
+	e.herdr.script(working)
+	e.herdr.script(working)
+	slow := e.start(signalTask())
+	other := signalTask()
+	other.ID = "other"
+	fast := e.start(other)
+	e.herdr.touch(markerPath(fast.ID))
+
+	entered, release := e.herdr.holdExists(markerPath(slow.ID))
+	var once sync.Once
+	unlock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unlock)
+
+	pollDone := make(chan struct{})
+	go func() {
+		e.runner.PollTarget(e.ctx, "local")
+		close(pollDone)
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("marker check did not start")
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for e.get(fast.ID).Status != store.StatusDone {
+		if time.Now().After(deadline) {
+			t.Fatalf("status of the run that signalled = %s, want done while the other check is still waiting", e.get(fast.ID).Status)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if got := e.get(slow.ID).Status; got != store.StatusRunning {
+		t.Fatalf("status of the run whose check is waiting = %s, want running", got)
+	}
+
+	stopped := make(chan error, 1)
+	go func() {
+		_, err := e.runner.Stop(e.ctx, slow.ID)
+		stopped <- err
+	}()
+	e.driveStop()
+	select {
+	case err := <-stopped:
+		if err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop waited for the marker check")
+	}
+	if got := e.get(slow.ID).Status; got != store.StatusStopped {
+		t.Fatalf("status after Stop = %s, want stopped", got)
+	}
+
+	unlock()
+	select {
+	case <-pollDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("poll did not return after the marker check was released")
 	}
 }
 

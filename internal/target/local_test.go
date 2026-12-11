@@ -148,6 +148,15 @@ func TestLocalExecDropsHerdrEnv(t *testing.T) {
 	}
 }
 
+func TestLocalFileExistsHonorsACancelledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	ok, err := target.NewLocal().FileExists(ctx, "/tmp")
+	if ok || !errors.Is(err, context.Canceled) {
+		t.Fatalf("FileExists = %v, %v; want false, context.Canceled", ok, err)
+	}
+}
+
 func TestLocalFileExists(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

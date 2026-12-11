@@ -13,6 +13,7 @@ import (
 
 	"github.com/WillemDeGroef/herdrcron/internal/api"
 	"github.com/WillemDeGroef/herdrcron/internal/clock"
+	"github.com/WillemDeGroef/herdrcron/internal/config"
 	"github.com/WillemDeGroef/herdrcron/internal/daemon"
 	"github.com/WillemDeGroef/herdrcron/internal/paths"
 )
@@ -877,6 +878,28 @@ func readFile(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+// done_when: signal counts the touch line, so a prompt that fits the
+// argument limit on its own is refused when that line would push it over.
+func TestTasksCreateRefusesASignalPromptOverTheArgumentLimit(t *testing.T) {
+	p := setupUTC(t)
+	c := startWith(t, p, daemon.Options{Version: "test", Clock: clock.NewFake(noon), Targets: fakeTargets()})
+	def := newTaskDef()
+	def.DoneWhen = "signal"
+	room := config.MaxPromptBytes - config.SignalPromptOverhead
+	var created api.TaskDetail
+	if err := c.Call(context.Background(), api.MethodTasksCreate, api.TaskWriteParams{Task: def, Prompt: strings.Repeat("a", room)}, &created); err != nil {
+		t.Fatalf("create with %d bytes: %v", room, err)
+	}
+	def.ID = "wider"
+	err := c.Call(context.Background(), api.MethodTasksCreate, api.TaskWriteParams{Task: def, Prompt: strings.Repeat("a", room+1)}, nil)
+	if f := fieldErrors(t, rpcErr(t, err, api.CodeValidation)); len(f["prompt"]) != 1 || !strings.Contains(f["prompt"][0], "done_when: signal") {
+		t.Errorf("create: field errors = %v, want one prompt error naming the signal line", f)
+	}
+	if _, err := os.Stat(filepath.Join(p.TasksDir(), def.ID+".yaml")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("task file written for a refused signal prompt: %v", err)
+	}
 }
 
 // A prompt above Linux's 131071-byte argument limit is refused on create

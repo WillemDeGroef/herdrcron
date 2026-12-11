@@ -104,19 +104,39 @@ func (*Local) RemoveFile(_ context.Context, path string) error {
 }
 
 // FileExists reports whether path exists. A leading "~/" means the user's
-// home directory.
-func (*Local) FileExists(_ context.Context, path string) (bool, error) {
+// home directory. A cancelled context returns before, or without waiting
+// out, a Stat that does not come back (a stuck network mount).
+func (*Local) FileExists(ctx context.Context, path string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	p, err := expandHome(path)
 	if err != nil {
 		return false, err
 	}
-	if _, err := os.Stat(p); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return false, nil
-		}
-		return false, fmt.Errorf("file exists: %w", err)
+	type result struct {
+		ok  bool
+		err error
 	}
-	return true, nil
+	ch := make(chan result, 1)
+	go func() {
+		_, err := os.Stat(p)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				ch <- result{false, nil}
+				return
+			}
+			ch <- result{false, fmt.Errorf("file exists: %w", err)}
+			return
+		}
+		ch <- result{true, nil}
+	}()
+	select {
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case r := <-ch:
+		return r.ok, r.err
+	}
 }
 
 // Spawn starts argv detached in a new session with stdio to /dev/null and

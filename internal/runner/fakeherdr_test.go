@@ -111,9 +111,13 @@ type fakeHerdr struct {
 	// a send back, and the fake does not hold its lock while it waits.
 	tabListGate   chan struct{}
 	tabCreateGate chan struct{}
-	failPut       bool   // PutFile fails
-	failExists    bool   // FileExists fails
-	version       string // `herdr --version` prints "herdr <version>"; "" = 0.9.1
+	failPut       bool // PutFile fails
+	failExists    bool // FileExists fails
+	// existsHold, when set for a path, makes FileExists for that path
+	// wait until release is closed (or ctx ends). entered is closed when
+	// the wait begins.
+	existsHold map[string]*existsHold
+	version    string // `herdr --version` prints "herdr <version>"; "" = 0.9.1
 	// hostEnv, when set, makes the shell-script calls (preflight and
 	// target check) run for real in a local sh with this environment
 	// (a temp HOME and PATH), instead of the canned answers above.
@@ -156,7 +160,45 @@ func (f *fakeHerdr) RemoveFile(_ context.Context, path string) error {
 	return nil
 }
 
-func (f *fakeHerdr) FileExists(_ context.Context, path string) (bool, error) {
+// existsHold pauses FileExists for one path.
+type existsHold struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+// holdExists makes FileExists for path wait until the caller closes
+// release. entered is closed once that wait has begun.
+func (f *fakeHerdr) holdExists(path string) (entered, release chan struct{}) {
+	entered, release = make(chan struct{}), make(chan struct{})
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.existsHold == nil {
+		f.existsHold = map[string]*existsHold{}
+	}
+	f.existsHold[path] = &existsHold{entered: entered, release: release}
+	return entered, release
+}
+
+func (f *fakeHerdr) FileExists(ctx context.Context, path string) (bool, error) {
+	f.mu.Lock()
+	hold := f.existsHold[path]
+	var release, signal chan struct{}
+	if hold != nil {
+		release = hold.release
+		signal = hold.entered
+		hold.entered = nil
+	}
+	f.mu.Unlock()
+	if signal != nil {
+		close(signal)
+	}
+	if release != nil {
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.unreachable || f.failExists {

@@ -145,7 +145,7 @@ func (f fieldErrors) err() error {
 // without the prompt file having to exist. Problems are collected by field.
 func (d *daemon) draft(def api.TaskDef, prompt string) (config.Task, fieldErrors) {
 	fe := fieldErrors{}
-	if problem := config.CheckPromptSize(int64(len(prompt))); problem != "" {
+	if problem := config.CheckPromptSizeFor(int64(len(prompt)), def.DoneWhen); problem != "" {
 		fe.add("prompt", problem)
 	}
 	t, timeoutErr := taskFromDef(def)
