@@ -386,3 +386,47 @@ func TestSSHExecSucceedsWhenAForkedMasterHoldsStderr(t *testing.T) {
 		t.Errorf("stdout = %q", out)
 	}
 }
+
+func TestSSHFileExists(t *testing.T) {
+	argv, _ := fakeSSH(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	s, _ := newTestSSH(t, "sh -c")
+	ctx := context.Background()
+	if ok, err := s.FileExists(ctx, "~/we ird/done"); err != nil || ok {
+		t.Errorf("missing file: FileExists = %v, %v; want false, nil", ok, err)
+	}
+	if last := argv()[len(argv())-1]; !strings.Contains(last, "test -e") {
+		t.Errorf("remote command line has no test -e: %q", last)
+	}
+	if err := os.MkdirAll(filepath.Join(home, "we ird"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "we ird", "done"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.FileExists(ctx, "~/we ird/done"); err != nil || !ok {
+		t.Errorf("present file: FileExists = %v, %v; want true, nil", ok, err)
+	}
+}
+
+func TestSSHFileExistsErrors(t *testing.T) {
+	fakeSSH(t)
+	s, _ := newTestSSH(t, "sh -c")
+	ctx := context.Background()
+
+	t.Setenv("FAKE_SSH_EXIT", "2")
+	t.Setenv("FAKE_SSH_STDERR", "test: bad\n")
+	ok, err := s.FileExists(ctx, "~/done")
+	var ee *target.ExitError
+	if ok || !errors.As(err, &ee) || ee.Code != 2 {
+		t.Errorf("exit 2: FileExists = %v, %v; want false and an *ExitError with code 2", ok, err)
+	}
+
+	t.Setenv("FAKE_SSH_EXIT", "255")
+	t.Setenv("FAKE_SSH_STDERR", "ssh: connect to host vps port 22: Connection refused\n")
+	ok, err = s.FileExists(ctx, "~/done")
+	if ok || !errors.Is(err, target.ErrUnreachable) {
+		t.Errorf("exit 255: FileExists = %v, %v; want false, ErrUnreachable", ok, err)
+	}
+}

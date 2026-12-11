@@ -61,6 +61,20 @@ const promptDir = "~/.cache/herdrcron/runs/"
 
 func promptPath(runID string) string { return promptDir + runID + ".md" }
 
+// markerPath is the file an agent of a done_when: signal run creates when
+// it is finished.
+func markerPath(runID string) string { return promptDir + runID + ".done" }
+
+// signalLine is appended to the prompt of a done_when: signal run.
+func signalLine(runID string) string {
+	return "\n\nWhen you are completely finished, run `touch " + markerPath(runID) + "`.\n"
+}
+
+// removeRunFiles deletes the run's prompt file and its done marker.
+func removeRunFiles(ctx context.Context, t target.Target, runID string) error {
+	return errors.Join(t.RemoveFile(ctx, promptPath(runID)), t.RemoveFile(ctx, markerPath(runID)))
+}
+
 // Options configures New.
 type Options struct {
 	Clock     clock.Clock
@@ -583,6 +597,9 @@ func (r *Runner) launch(ctx context.Context, a *activeRun) error {
 		return a.promptErr
 	}
 	data := a.prompt
+	if t.DoneWhen == "signal" {
+		data = append(slices.Clip(data), signalLine(a.run.ID)...)
+	}
 
 	label, err := r.tabLabel(t)
 	if err != nil {
@@ -1095,12 +1112,19 @@ func (r *Runner) track(ctx context.Context, ts *targetState, a *activeRun, p her
 	if hasAgent {
 		a.sawAgent = true
 	}
+	if a.task.DoneWhen == "signal" && r.signalled(ctx, ts, a) {
+		r.finish(ctx, ts, a, store.StatusDone, "")
+		return
+	}
+	// With done_when exit or signal, an idle agent keeps the run running.
+	waitsForExit := a.task.DoneWhen == "exit" || a.task.DoneWhen == "signal"
 	status := a.run.Status
 	switch {
-	case hasAgent && (p.AgentStatus == herdr.AgentStatusIdle || p.AgentStatus == herdr.AgentStatusDone) && a.task.DoneWhen == "exit":
-		// done_when: exit. An idle agent may only be waiting on subagents,
-		// a wakeup or a background task: the run ends when its process has
-		// exited, even while herdr still reports it idle.
+	case hasAgent && (p.AgentStatus == herdr.AgentStatusIdle || p.AgentStatus == herdr.AgentStatusDone) && waitsForExit:
+		// done_when: exit or signal. An idle agent may only be waiting on
+		// subagents, a wakeup or a background task: the run ends when its
+		// process has exited, even while herdr still reports it idle (or,
+		// with signal, when the agent has created its marker file).
 		a.idlePolls, status = 0, store.StatusRunning
 		if r.shellAtPrompt(ctx, ts, a) {
 			r.finish(ctx, ts, a, store.StatusDone, "")
@@ -1119,8 +1143,9 @@ func (r *Runner) track(ctx context.Context, ts *targetState, a *activeRun, p her
 	case !hasAgent:
 		a.idlePolls = 0
 		if r.shellAtPrompt(ctx, ts, a) {
-			// With done_when: exit, the agent exiting is how a run ends.
-			if a.sawAgent && a.task.DoneWhen != "exit" {
+			// With done_when exit or signal, the agent exiting is how a
+			// run ends.
+			if a.sawAgent && !waitsForExit {
 				r.finish(ctx, ts, a, store.StatusFailed, "agent exited")
 			} else {
 				r.finish(ctx, ts, a, store.StatusDone, "")
@@ -1150,6 +1175,17 @@ func (r *Runner) track(ctx context.Context, ts *targetState, a *activeRun, p her
 	}
 }
 
+// signalled reports whether the agent of a done_when: signal run has
+// created its marker file. A check that fails counts as not yet.
+func (r *Runner) signalled(ctx context.Context, ts *targetState, a *activeRun) bool {
+	ok, err := ts.t.FileExists(ctx, markerPath(a.run.ID))
+	if err != nil {
+		a.log.Warn("cannot check the done marker", "err", err)
+		return false
+	}
+	return ok
+}
+
 // shellAtPrompt reports whether the pane's shell is back in the
 // foreground, so the launched command has ended. The first sample after
 // the launch does not count: the shell's startup files run in its own
@@ -1167,7 +1203,7 @@ func (r *Runner) shellAtPrompt(ctx context.Context, ts *targetState, a *activeRu
 }
 
 // finish runs step 9: it stores the output tail and the end of the run,
-// closes the tab for on_done: close_tab, and deletes the prompt file.
+// closes the tab for on_done: close_tab, and deletes the run files (prompt and done marker).
 func (r *Runner) finish(ctx context.Context, ts *targetState, a *activeRun, status, reason string) {
 	if status != store.StatusLost {
 		tail, err := ts.herdr.PaneRead(ctx, a.run.HerdrPane, tailLines)
@@ -1184,7 +1220,7 @@ func (r *Runner) finish(ctx context.Context, ts *targetState, a *activeRun, stat
 }
 
 // end stores the run as ended with status and reason, removes it from the
-// active runs and cleans up on the target: the prompt file always, the tab
+// active runs and cleans up on the target: the run files always, the tab
 // for a run that failed to start or a done run with on_done: close_tab.
 func (r *Runner) end(ctx context.Context, a *activeRun, status, reason string) (store.Run, error) {
 	return r.endRun(ctx, a, status, reason, true)
@@ -1230,8 +1266,8 @@ func (r *Runner) endRun(ctx context.Context, a *activeRun, status, reason string
 	}
 	// The prompt file is written only after the tab and pane exist.
 	if a.run.HerdrPane != "" {
-		if rerr := ts.t.RemoveFile(ctx, promptPath(a.run.ID)); rerr != nil {
-			a.log.Warn("cannot delete prompt file", "err", rerr)
+		if rerr := removeRunFiles(ctx, ts.t, a.run.ID); rerr != nil {
+			a.log.Warn("cannot delete run files", "err", rerr)
 		}
 	}
 	return a.run, err
@@ -1780,8 +1816,8 @@ func (r *Runner) cleanup(ctx context.Context, c *pendingCleanup) {
 				outcome = ""
 			case run.HerdrPane != "":
 				// The stop reached the target and must be stored.
-				if err := ts.t.RemoveFile(context.WithoutCancel(ctx), promptPath(run.ID)); err != nil {
-					c.log.Warn("cannot delete prompt file", "err", err)
+				if err := removeRunFiles(context.WithoutCancel(ctx), ts.t, run.ID); err != nil {
+					c.log.Warn("cannot delete run files", "err", err)
 				}
 			}
 		}

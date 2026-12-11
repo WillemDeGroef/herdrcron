@@ -112,6 +112,7 @@ type fakeHerdr struct {
 	tabListGate   chan struct{}
 	tabCreateGate chan struct{}
 	failPut       bool   // PutFile fails
+	failExists    bool   // FileExists fails
 	version       string // `herdr --version` prints "herdr <version>"; "" = 0.9.1
 	// hostEnv, when set, makes the shell-script calls (preflight and
 	// target check) run for real in a local sh with this environment
@@ -153,6 +154,29 @@ func (f *fakeHerdr) RemoveFile(_ context.Context, path string) error {
 	}
 	delete(f.files, path)
 	return nil
+}
+
+func (f *fakeHerdr) FileExists(_ context.Context, path string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.unreachable || f.failExists {
+		return false, &target.UnreachableError{Target: f.name, Stderr: []byte("ssh: connect to host: Connection refused\n")}
+	}
+	_, ok := f.files[path]
+	return ok, nil
+}
+
+// touch creates an empty file, as an agent running touch would.
+func (f *fakeHerdr) touch(path string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.files[path] = nil
+}
+
+func (f *fakeHerdr) setFailExists(v bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failExists = v
 }
 
 func (f *fakeHerdr) Files() map[string][]byte {

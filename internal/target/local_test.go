@@ -147,3 +147,23 @@ func TestLocalExecDropsHerdrEnv(t *testing.T) {
 		t.Errorf("other variables were dropped:\n%s", out)
 	}
 }
+
+func TestLocalFileExists(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	ctx := context.Background()
+	l := target.NewLocal()
+	if ok, err := l.FileExists(ctx, "~/done"); err != nil || ok {
+		t.Errorf("missing file: FileExists = %v, %v; want false, nil", ok, err)
+	}
+	p := filepath.Join(home, "done")
+	if err := os.WriteFile(p, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := l.FileExists(ctx, "~/done"); err != nil || !ok {
+		t.Errorf("~/ path: FileExists = %v, %v; want true, nil", ok, err)
+	}
+	if ok, err := l.FileExists(ctx, p); err != nil || !ok {
+		t.Errorf("absolute path: FileExists = %v, %v; want true, nil", ok, err)
+	}
+}

@@ -86,3 +86,25 @@ func TestExitErrorOmitsLaterArgv(t *testing.T) {
 		t.Errorf("Error() length %d, stderr not capped at 200 bytes", n)
 	}
 }
+
+func TestFakeFileExists(t *testing.T) {
+	ctx := context.Background()
+	f := target.NewFake("local")
+	if ok, err := f.FileExists(ctx, "/tmp/p.md"); err != nil || ok {
+		t.Errorf("FileExists before PutFile = %v, %v; want false, nil", ok, err)
+	}
+	if err := f.PutFile(ctx, "/tmp/p.md", []byte("hi")); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := f.FileExists(ctx, "/tmp/p.md"); err != nil || !ok {
+		t.Errorf("FileExists after PutFile = %v, %v; want true, nil", ok, err)
+	}
+	if len(f.Calls()) != 0 {
+		t.Errorf("FileExists recorded calls: %q", f.Calls())
+	}
+	boom := errors.New("boom")
+	f.SetErr(boom)
+	if _, err := f.FileExists(ctx, "/tmp/p.md"); !errors.Is(err, boom) {
+		t.Errorf("FileExists err = %v, want boom", err)
+	}
+}

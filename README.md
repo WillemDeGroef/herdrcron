@@ -90,14 +90,16 @@ prompt_file: prompts/nightly-deps.md   # default: prompts/<id>.md
 timeout: 2h                   # the run is stopped after this
 overlap: skip                 # skip | queue | parallel
 missed: run_once              # skip | run_once
-done_when: idle               # idle (default) | exit
+done_when: idle               # idle (default) | exit | signal
 on_done: close_tab            # close_tab (default) | keep_tab
 on_blocked: notify            # notify | stop
 ```
 
 Each run opens a tab labelled `hc-<task>-<HHMM>` in a workspace labelled `hc-<repo>` in your default herdr session, launches `<command> <args…> "$(cat <prompt file>)"` there, and follows the pane's agent status until the run is done, blocked, failed, timed out or stopped. With `on_done: close_tab` (the default) the tab closes when the run ends; the last 200 lines of output stay in the run history.
 
-`done_when` decides when a run counts as done. With `idle` (the default) the run ends `done` once herdr reports the agent `done` or `idle` for two polls in a row. Claude Code is also idle when it ends a turn to wait for background subagents or a scheduled wakeup, and `on_done: close_tab` would then close the tab and kill it mid-work. With `exit` an idle agent keeps the run `running`; the run ends `done` only when the agent process has exited and the pane's shell is back in the foreground. The timeout still applies. An agent that crashes or is ended by hand then also counts as `done`. Use `exit` for prompts that tell the agent to exit when it is finished ("Then exit.").
+`done_when` decides when a run counts as done. With `idle` (the default) the run ends `done` once herdr reports the agent `done` or `idle` for two polls in a row. Claude Code is also idle when it ends a turn to wait for background subagents or a scheduled wakeup, and `on_done: close_tab` would then close the tab and kill it mid-work. With `exit` an idle agent keeps the run `running`; the run ends `done` only when the agent process has exited and the pane's shell is back in the foreground. The timeout still applies. An agent that crashes or is ended by hand then also counts as `done`. `exit` needs an agent that can quit by itself. Interactive Claude Code cannot: a prompt that ends with "Then exit." only ends its turn, and the run then waits for the timeout.
+
+For Claude Code use `signal`. herdrcron adds one line to the end of the prompt: "When you are completely finished, run `touch ~/.cache/herdrcron/runs/<run-id>.done`." Each poll checks for that file on the target (over the same SSH connection for a remote target). Once it is there the run ends `done`, and `on_done` applies. An idle agent that has not created it, for example one that waits on a background subagent, keeps the run `running`. The agent exiting also ends the run `done`, as with `exit`, and the timeout still applies. The file is deleted with the prompt file when the run ends. The agent must be allowed to run `touch` without asking: with `--permission-mode acceptEdits`, add for example `--allowedTools "Bash(touch:*)"` to `args`, or the run turns `blocked` on the permission prompt.
 
 ### Pane shell
 
@@ -170,7 +172,7 @@ To roll back:
 
 4. Install the old binary and start the daemon (`herdrcron install-service` from the old binary, or `herdrcron daemon`).
 
-Nothing else has to change. Every schema change so far only added tables and columns, and an older binary leaves what it does not know alone: the columns above, and the tables `global_pause`, `queued_fires`, `pending_cleanups` and `lost_creates`, which arrived without a new schema version. Config and task files have not changed format since #15 (PR #32), except for `done_when` (#71): a task file with `done_when: exit` is `invalid` for an older binary, which rejects unknown keys. Remove the line, or set the task back to `idle` in the TUI before you roll back. The default `idle` is never written to the file. To upgrade again, just start the newer binary: it sees the columns are already there and keeps the data.
+Nothing else has to change. Every schema change so far only added tables and columns, and an older binary leaves what it does not know alone: the columns above, and the tables `global_pause`, `queued_fires`, `pending_cleanups` and `lost_creates`, which arrived without a new schema version. Config and task files have not changed format since #15 (PR #32), except for `done_when` (#71): a task file with `done_when: exit` or `done_when: signal` (#73) is `invalid` for an older binary, which rejects unknown keys. Remove the line, or set the task back to `idle` in the TUI before you roll back. The default `idle` is never written to the file. To upgrade again, just start the newer binary: it sees the columns are already there and keeps the data.
 
 While an older binary runs, it lacks what the newer one did with that data:
 

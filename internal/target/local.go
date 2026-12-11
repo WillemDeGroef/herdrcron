@@ -103,6 +103,22 @@ func (*Local) RemoveFile(_ context.Context, path string) error {
 	return nil
 }
 
+// FileExists reports whether path exists. A leading "~/" means the user's
+// home directory.
+func (*Local) FileExists(_ context.Context, path string) (bool, error) {
+	p, err := expandHome(path)
+	if err != nil {
+		return false, err
+	}
+	if _, err := os.Stat(p); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("file exists: %w", err)
+	}
+	return true, nil
+}
+
 // Spawn starts argv detached in a new session with stdio to /dev/null and
 // returns without waiting; a goroutine reaps it when it exits.
 func (*Local) Spawn(argv []string) error {

@@ -520,7 +520,7 @@ func TestValidateRefusesAPromptFileAboveTheArgumentLimit(t *testing.T) {
 }
 
 func TestWriteTaskDoneWhen(t *testing.T) {
-	for v, want := range map[string]bool{"idle": false, "exit": true} {
+	for v, want := range map[string]bool{"idle": false, "exit": true, "signal": true} {
 		path := filepath.Join(t.TempDir(), "nightly.yaml")
 		task := config.DefaultTask("nightly")
 		task.Target, task.Schedule = "local", "@daily"

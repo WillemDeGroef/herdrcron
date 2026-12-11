@@ -118,7 +118,7 @@ var idPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 var enums = map[string][]string{
 	"overlap":    {"skip", "queue", "parallel"},
 	"missed":     {"skip", "run_once"},
-	"done_when":  {"idle", "exit"},
+	"done_when":  {"idle", "exit", "signal"},
 	"on_done":    {"keep_tab", "close_tab"},
 	"on_blocked": {"notify", "stop"},
 }
