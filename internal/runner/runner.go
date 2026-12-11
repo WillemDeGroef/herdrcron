@@ -46,6 +46,10 @@ const (
 	// reasonPaneReplaced is why a run ends lost when its pane id comes
 	// back as a new shell after a herdr server restart.
 	reasonPaneReplaced = "pane replaced: herdr server restarted"
+	// markerCheckTimeout caps one check for a done_when: signal marker.
+	// Every signal run of a poll is checked in parallel under this budget,
+	// and the check does not hold the run lock.
+	markerCheckTimeout = 30 * time.Second
 )
 
 // ErrNotActive is returned by Stop, ReadOutput and PaneHasAgent for a run
@@ -60,6 +64,20 @@ var ErrNoPane = errors.New("run has no pane yet")
 const promptDir = "~/.cache/herdrcron/runs/"
 
 func promptPath(runID string) string { return promptDir + runID + ".md" }
+
+// markerPath is the file an agent of a done_when: signal run creates when
+// it is finished.
+func markerPath(runID string) string { return promptDir + runID + ".done" }
+
+// signalLine is appended to the prompt of a done_when: signal run.
+func signalLine(runID string) string {
+	return "\n\nWhen you are completely finished, run `touch " + markerPath(runID) + "`.\n"
+}
+
+// removeRunFiles deletes the run's prompt file and its done marker.
+func removeRunFiles(ctx context.Context, t target.Target, runID string) error {
+	return errors.Join(t.RemoveFile(ctx, promptPath(runID)), t.RemoveFile(ctx, markerPath(runID)))
+}
 
 // Options configures New.
 type Options struct {
@@ -584,6 +602,18 @@ func (r *Runner) launch(ctx context.Context, a *activeRun) error {
 		return a.promptErr
 	}
 	data := a.prompt
+	if t.DoneWhen == "signal" {
+		// $(cat) drops the line's trailing newline. The bytes that remain
+		// count toward the same argument limit as the prompt itself.
+		line := signalLine(a.run.ID)
+		if problem := config.CheckPromptSizeFor(int64(len(data)), t.DoneWhen); problem != "" {
+			return errors.New(problem)
+		}
+		if len(line)-1 != config.SignalPromptOverhead {
+			return fmt.Errorf("signal line is %d argument bytes, SignalPromptOverhead is %d", len(line)-1, config.SignalPromptOverhead)
+		}
+		data = append(slices.Clip(data), line...)
+	}
 
 	label, err := r.tabLabel(t)
 	if err != nil {
@@ -979,10 +1009,12 @@ func (r *Runner) livePane(runID string) (store.Run, *targetState, error) {
 
 // PollTarget runs step 7 once for every active run on the target: one
 // `herdr pane list` covers them all. Panes without an agent, and idle/done
-// panes of done_when: exit runs, get one `pane process-info` each, to see
-// whether the command has ended. Runs being stopped are skipped: the stop
-// decides their end. A target that answers gets the stops finished that
-// could not reach it before, and the tabs of lost creates closed.
+// panes of done_when: exit or signal runs, get one `pane process-info` each,
+// to see whether the command has ended. A done_when: signal run's marker is
+// checked in parallel with that list and with the other runs; a slow
+// check does not hold the run's lock. Runs being stopped are skipped: the
+// stop decides their end. A target that answers gets the stops finished
+// that could not reach it before, and the tabs of lost creates closed.
 func (r *Runner) PollTarget(ctx context.Context, name string) {
 	r.pollTarget(ctx, name)
 	r.resumeCleanups(name)
@@ -1023,8 +1055,23 @@ func (r *Runner) pollTarget(ctx context.Context, name string) {
 		return
 	}
 
+	// In parallel with the pane list: a check that hangs stays inside its
+	// own timeout and does not hold a run lock, so Stop and the other runs
+	// proceed. The probes use a per-poll child context so an early return
+	// (the pane list failed, or the server is gone) cancels them and waits
+	// for them to exit before pollTarget returns.
+	probeCtx, cancelProbes := context.WithCancel(ctx)
+	markers, nMarkers, waitProbes := r.startMarkerProbes(probeCtx, ts, runs)
+	defer func() {
+		cancelProbes()
+		waitProbes()
+	}()
+
 	panes, err := ts.herdr.PaneList(ctx)
 	r.observe(ts, name, err, true)
+	if err != nil {
+		cancelProbes()
+	}
 	if herdr.IsCode(err, herdr.CodeServerNotRunning) {
 		// The server and every pane in it are gone (a host reboot, say).
 		// The next launch must start the server again.
@@ -1054,26 +1101,76 @@ func (r *Runner) pollTarget(ctx context.Context, name string) {
 	for _, p := range panes {
 		byID[p.PaneID] = p
 	}
+	// Runs that are not waiting on a marker go first. Signal runs are
+	// applied as their own check finishes, so a slow check does not sit
+	// in front of a run whose marker is already there.
 	for _, a := range runs {
-		r.pollRun(a, func() {
-			p, ok := byID[a.run.HerdrPane]
-			if !ok {
-				r.finish(ctx, ts, a, store.StatusLost, "pane gone")
-				return
-			}
-			// A herdr server that crashed and started again restores its
-			// session: the pane id exists again, as a new shell with
-			// another terminal id. The run's processes went with the old
-			// server. Runs stored without a terminal id skip the check.
-			// stop checks again, because a timeout is decided before this
-			// list and a user stop does not come through here.
-			if terminalReplaced(a.run, p) {
-				r.finish(ctx, ts, a, store.StatusLost, reasonPaneReplaced)
-				return
-			}
-			r.track(ctx, ts, a, p)
-		})
+		if a.task.DoneWhen == "signal" {
+			continue
+		}
+		r.applyPoll(ctx, ts, a, byID, false)
 	}
+	for range nMarkers {
+		res := <-markers
+		r.applyPoll(ctx, ts, res.a, byID, res.ok)
+	}
+}
+
+// markerResult is one done-marker probe started by startMarkerProbes.
+type markerResult struct {
+	a  *activeRun
+	ok bool
+}
+
+// startMarkerProbes starts one marker check per done_when: signal run.
+// The checks run concurrently and do not hold the run lock. The returned
+// wait func blocks until every started probe goroutine has exited.
+func (r *Runner) startMarkerProbes(ctx context.Context, ts *targetState, runs []*activeRun) (<-chan markerResult, int, func()) {
+	n := 0
+	for _, a := range runs {
+		if a.task.DoneWhen == "signal" {
+			n++
+		}
+	}
+	if n == 0 {
+		return nil, 0, func() {}
+	}
+	ch := make(chan markerResult, n)
+	var wg sync.WaitGroup
+	wg.Add(n)
+	for _, a := range runs {
+		if a.task.DoneWhen != "signal" {
+			continue
+		}
+		go func(a *activeRun) {
+			defer wg.Done()
+			ch <- markerResult{a: a, ok: r.markerPresent(ctx, ts, a)}
+		}(a)
+	}
+	return ch, n, wg.Wait
+}
+
+// applyPoll applies one pane sample to a run. signalled is true when a
+// done_when: signal run's marker file was found.
+func (r *Runner) applyPoll(ctx context.Context, ts *targetState, a *activeRun, byID map[string]herdr.PaneInfo, signalled bool) {
+	r.pollRun(a, func() {
+		p, ok := byID[a.run.HerdrPane]
+		if !ok {
+			r.finish(ctx, ts, a, store.StatusLost, "pane gone")
+			return
+		}
+		// A herdr server that crashed and started again restores its
+		// session: the pane id exists again, as a new shell with
+		// another terminal id. The run's processes went with the old
+		// server. Runs stored without a terminal id skip the check.
+		// stop checks again, because a timeout is decided before this
+		// list and a user stop does not come through here.
+		if terminalReplaced(a.run, p) {
+			r.finish(ctx, ts, a, store.StatusLost, reasonPaneReplaced)
+			return
+		}
+		r.track(ctx, ts, a, p, signalled)
+	})
 }
 
 // pollRun applies the poll's result to one run with a.mu held, unless a
@@ -1091,17 +1188,24 @@ func (r *Runner) pollRun(a *activeRun, apply func()) {
 }
 
 // track maps one pane sample to the run's state.
-func (r *Runner) track(ctx context.Context, ts *targetState, a *activeRun, p herdr.PaneInfo) {
+func (r *Runner) track(ctx context.Context, ts *targetState, a *activeRun, p herdr.PaneInfo, signalled bool) {
 	hasAgent := p.Agent != nil
 	if hasAgent {
 		a.sawAgent = true
 	}
+	if signalled {
+		r.finish(ctx, ts, a, store.StatusDone, "")
+		return
+	}
+	// With done_when exit or signal, an idle agent keeps the run running.
+	waitsForExit := a.task.DoneWhen == "exit" || a.task.DoneWhen == "signal"
 	status := a.run.Status
 	switch {
-	case hasAgent && (p.AgentStatus == herdr.AgentStatusIdle || p.AgentStatus == herdr.AgentStatusDone) && a.task.DoneWhen == "exit":
-		// done_when: exit. An idle agent may only be waiting on subagents,
-		// a wakeup or a background task: the run ends when its process has
-		// exited, even while herdr still reports it idle.
+	case hasAgent && (p.AgentStatus == herdr.AgentStatusIdle || p.AgentStatus == herdr.AgentStatusDone) && waitsForExit:
+		// done_when: exit or signal. An idle agent may only be waiting on
+		// subagents, a wakeup or a background task: the run ends when its
+		// process has exited, even while herdr still reports it idle (or,
+		// with signal, when the agent has created its marker file).
 		a.idlePolls, status = 0, store.StatusRunning
 		if r.shellAtPrompt(ctx, ts, a) {
 			r.finish(ctx, ts, a, store.StatusDone, "")
@@ -1120,8 +1224,9 @@ func (r *Runner) track(ctx context.Context, ts *targetState, a *activeRun, p her
 	case !hasAgent:
 		a.idlePolls = 0
 		if r.shellAtPrompt(ctx, ts, a) {
-			// With done_when: exit, the agent exiting is how a run ends.
-			if a.sawAgent && a.task.DoneWhen != "exit" {
+			// With done_when exit or signal, the agent exiting is how a
+			// run ends.
+			if a.sawAgent && !waitsForExit {
 				r.finish(ctx, ts, a, store.StatusFailed, "agent exited")
 			} else {
 				r.finish(ctx, ts, a, store.StatusDone, "")
@@ -1173,6 +1278,29 @@ func (r *Runner) track(ctx context.Context, ts *targetState, a *activeRun, p her
 	}
 }
 
+// markerPresent reports whether the agent of a done_when: signal run has
+// created its marker file. A check that fails counts as not yet. The poll's
+// context has no deadline, and an ssh over a dead ControlMaster can hang,
+// so the check gets one. It does not hold the run lock: the caller applies
+// the result later, and a slow check must not stall Stop or another run.
+func (r *Runner) markerPresent(ctx context.Context, ts *targetState, a *activeRun) bool {
+	checkCtx, cancel := context.WithTimeout(ctx, markerCheckTimeout)
+	defer cancel()
+	ok, err := ts.t.FileExists(checkCtx, markerPath(a.run.ID))
+	if err != nil {
+		// The poll was cancelled (the daemon is stopping, or PaneList
+		// failed). Quiet, as a deadline is not: that one is a check that
+		// did not answer. Check checkCtx.Err() as well because a killed
+		// ssh process returns an exit error rather than context.Canceled.
+		if errors.Is(err, context.Canceled) || errors.Is(checkCtx.Err(), context.Canceled) {
+			return false
+		}
+		a.log.Warn("cannot check the done marker", "err", err)
+		return false
+	}
+	return ok
+}
+
 // shellAtPrompt reports whether the pane's shell is back in the
 // foreground, so the launched command has ended. The first sample after
 // the launch does not count: the shell's startup files run in its own
@@ -1190,7 +1318,7 @@ func (r *Runner) shellAtPrompt(ctx context.Context, ts *targetState, a *activeRu
 }
 
 // finish runs step 9: it stores the output tail and the end of the run,
-// closes the tab for on_done: close_tab, and deletes the prompt file.
+// closes the tab for on_done: close_tab, and deletes the run files (prompt and done marker).
 func (r *Runner) finish(ctx context.Context, ts *targetState, a *activeRun, status, reason string) {
 	if status != store.StatusLost {
 		tail, err := ts.herdr.PaneRead(ctx, a.run.HerdrPane, tailLines)
@@ -1207,7 +1335,7 @@ func (r *Runner) finish(ctx context.Context, ts *targetState, a *activeRun, stat
 }
 
 // end stores the run as ended with status and reason, removes it from the
-// active runs and cleans up on the target: the prompt file always, the tab
+// active runs and cleans up on the target: the run files always, the tab
 // for a run that failed to start or a done run with on_done: close_tab.
 func (r *Runner) end(ctx context.Context, a *activeRun, status, reason string) (store.Run, error) {
 	return r.endRun(ctx, a, status, reason, true)
@@ -1253,8 +1381,8 @@ func (r *Runner) endRun(ctx context.Context, a *activeRun, status, reason string
 	}
 	// The prompt file is written only after the tab and pane exist.
 	if a.run.HerdrPane != "" {
-		if rerr := ts.t.RemoveFile(ctx, promptPath(a.run.ID)); rerr != nil {
-			a.log.Warn("cannot delete prompt file", "err", rerr)
+		if rerr := removeRunFiles(ctx, ts.t, a.run.ID); rerr != nil {
+			a.log.Warn("cannot delete run files", "err", rerr)
 		}
 	}
 	return a.run, err
@@ -1803,8 +1931,8 @@ func (r *Runner) cleanup(ctx context.Context, c *pendingCleanup) {
 				outcome = ""
 			case run.HerdrPane != "":
 				// The stop reached the target and must be stored.
-				if err := ts.t.RemoveFile(context.WithoutCancel(ctx), promptPath(run.ID)); err != nil {
-					c.log.Warn("cannot delete prompt file", "err", err)
+				if err := removeRunFiles(context.WithoutCancel(ctx), ts.t, run.ID); err != nil {
+					c.log.Warn("cannot delete run files", "err", err)
 				}
 			}
 		}

@@ -44,6 +44,9 @@ func (f *fakeTarget) Exec(ctx context.Context, argv []string, _ io.Reader) ([]by
 
 func (f *fakeTarget) PutFile(context.Context, string, []byte) error { return nil }
 func (f *fakeTarget) RemoveFile(context.Context, string) error      { return nil }
+func (f *fakeTarget) FileExists(context.Context, string) (bool, error) {
+	return false, nil
+}
 
 // spawnTarget is a fakeTarget that also implements target.Spawner.
 type spawnTarget struct {

@@ -168,8 +168,8 @@ func (r *Runner) launchArrived(ctx context.Context, ts *targetState, run store.R
 	if err := ts.herdr.TabClose(ctx, run.HerdrTab); err != nil && !herdr.IsCode(err, herdr.CodeTabNotFound) {
 		return false, err
 	}
-	if err := ts.t.RemoveFile(ctx, promptPath(run.ID)); err != nil {
-		log.Warn("cannot delete prompt file", "err", err)
+	if err := removeRunFiles(ctx, ts.t, run.ID); err != nil {
+		log.Warn("cannot delete run files", "err", err)
 	}
 	return false, nil
 }

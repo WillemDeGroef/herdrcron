@@ -132,6 +132,22 @@ func (s *SSH) RemoveFile(ctx context.Context, p string) error {
 	return nil
 }
 
+// FileExists reports whether path exists on the remote machine. A leading
+// "~/" means the remote user's home directory. The remote command is a plain
+// `test -e`, which every target shell runs alike: exit 1 means missing; any
+// other failure, such as an unreachable target, is an error.
+func (s *SSH) FileExists(ctx context.Context, p string) (bool, error) {
+	script := watchedScript(s.commandLine("test -e "+remotePath(p)), false, s.cfg.KillGrace)
+	if _, err := s.run(ctx, []string{"test", "-e", p}, script, nil); err != nil {
+		var ee *ExitError
+		if errors.As(err, &ee) && ee.Code == 1 {
+			return false, nil
+		}
+		return false, fmt.Errorf("file exists: %w", err)
+	}
+	return true, nil
+}
+
 // InteractiveArgv is the local argv that runs remoteArgv on the target
 // with a TTY (ssh -t), through the target shell. It is for a user at a
 // terminal, so it leaves out BatchMode: ssh may ask for a passphrase. It

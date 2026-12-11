@@ -12,12 +12,23 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 )
 
 // Local is the Target for the machine herdrcron itself runs on. It runs
 // commands directly, never through a shell.
-type Local struct{}
+type Local struct {
+	statMu   sync.Mutex
+	inFlight map[string]*statCall
+	statFn   func(string) (os.FileInfo, error) // nil means os.Stat; tests override
+}
+
+type statCall struct {
+	done chan struct{}
+	ok   bool
+	err  error
+}
 
 var (
 	_ Target  = (*Local)(nil)
@@ -101,6 +112,55 @@ func (*Local) RemoveFile(_ context.Context, path string) error {
 		return fmt.Errorf("remove file: %w", err)
 	}
 	return nil
+}
+
+// FileExists reports whether path exists. A leading "~/" means the user's
+// home directory. A cancelled context returns before, or without waiting
+// out, a Stat that does not come back (a stuck network mount). Concurrent
+// or repeated calls for the same stuck path share the in-flight Stat so a
+// hung mount does not leak goroutines on every poll.
+func (l *Local) FileExists(ctx context.Context, path string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	p, err := expandHome(path)
+	if err != nil {
+		return false, err
+	}
+	l.statMu.Lock()
+	c := l.inFlight[p]
+	if c == nil {
+		c = &statCall{done: make(chan struct{})}
+		if l.inFlight == nil {
+			l.inFlight = map[string]*statCall{}
+		}
+		l.inFlight[p] = c
+		stat := l.statFn
+		if stat == nil {
+			stat = os.Stat
+		}
+		go func() {
+			_, err := stat(p)
+			switch {
+			case err == nil:
+				c.ok = true
+			case errors.Is(err, fs.ErrNotExist):
+			default:
+				c.err = fmt.Errorf("file exists: %w", err)
+			}
+			l.statMu.Lock()
+			delete(l.inFlight, p)
+			l.statMu.Unlock()
+			close(c.done)
+		}()
+	}
+	l.statMu.Unlock()
+	select {
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case <-c.done:
+		return c.ok, c.err
+	}
 }
 
 // Spawn starts argv detached in a new session with stdio to /dev/null and

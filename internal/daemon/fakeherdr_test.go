@@ -113,6 +113,13 @@ func (f *fakeHerdr) RemoveFile(_ context.Context, path string) error {
 	return nil
 }
 
+func (f *fakeHerdr) FileExists(_ context.Context, path string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, ok := f.files[path]
+	return ok, nil
+}
+
 // set changes what pane list reports for the pane.
 func (f *fakeHerdr) set(paneID string, s paneState) {
 	f.mu.Lock()

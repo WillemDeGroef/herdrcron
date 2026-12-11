@@ -366,6 +366,7 @@ func TestDoneWhenValues(t *testing.T) {
 		{name: "omitted defaults to idle", yaml: "", want: "idle"},
 		{name: "idle", yaml: "done_when: idle\n", want: "idle"},
 		{name: "exit", yaml: "done_when: exit\n", want: "exit"},
+		{name: "signal", yaml: "done_when: signal\n", want: "signal"},
 		{name: "unknown", yaml: "done_when: later\n", wantErr: "done_when"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

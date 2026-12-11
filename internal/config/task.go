@@ -135,7 +135,7 @@ var idPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 var enums = map[string][]string{
 	"overlap":    {"skip", "queue", "parallel"},
 	"missed":     {"skip", "run_once"},
-	"done_when":  {"idle", "exit"},
+	"done_when":  {"idle", "exit", "signal"},
 	"on_done":    {"keep_tab", "close_tab"},
 	"on_blocked": {"notify", "stop"},
 }
@@ -366,7 +366,7 @@ func validate(t Task, fileID, configDir string, cfg Config, draft bool) error {
 	if t.Agent.Command == "" {
 		e.add("agent.command", "agent.command is missing")
 	}
-	if problem := checkPromptFile(t.PromptFile, configDir, draft); problem != "" {
+	if problem := checkPromptFile(t.PromptFile, configDir, draft, t.DoneWhen); problem != "" {
 		e.add("prompt_file", problem)
 	}
 	if t.Timeout.Duration <= 0 {
@@ -451,19 +451,41 @@ func PromptPath(promptFile, configDir string) string {
 // 128 KiB").
 const MaxPromptBytes = 131071
 
+// SignalPromptOverhead is how many bytes the done_when: signal instruction
+// adds to that argument. The line ends with a newline, which command
+// substitution strips; what remains is this many bytes. Run ids are
+// 26-character ULIDs, so the line does not vary. The runner refuses to
+// launch when its line and this constant disagree.
+const SignalPromptOverhead = 104
+
+const promptLimitAdvice = "(one command-line argument); keep long instructions in a file in the repo and refer to it"
+
 // CheckPromptSize reports the problem with a prompt of n bytes, or "" when
 // it is within MaxPromptBytes.
 func CheckPromptSize(n int64) string {
 	if n <= MaxPromptBytes {
 		return ""
 	}
-	return fmt.Sprintf("prompt is %d bytes; the limit is %d (one command-line argument); keep long instructions in a file in the repo and refer to it", n, MaxPromptBytes)
+	return fmt.Sprintf("prompt is %d bytes; the limit is %d %s", n, MaxPromptBytes, promptLimitAdvice)
+}
+
+// CheckPromptSizeFor is CheckPromptSize for a prompt that will be launched
+// with doneWhen. signal appends the touch instruction, which counts toward
+// the same limit.
+func CheckPromptSizeFor(n int64, doneWhen string) string {
+	if doneWhen != "signal" {
+		return CheckPromptSize(n)
+	}
+	if n+int64(SignalPromptOverhead) <= MaxPromptBytes {
+		return ""
+	}
+	return fmt.Sprintf("prompt is %d bytes; done_when: signal adds %d bytes of instructions, past the limit of %d %s", n, SignalPromptOverhead, MaxPromptBytes, promptLimitAdvice)
 }
 
 // checkPromptFile reports a problem with prompt_file. A draft's prompt file
 // may be missing or too big: it is replaced with the task, and the caller
 // checks the new prompt text's size.
-func checkPromptFile(promptFile, configDir string, draft bool) string {
+func checkPromptFile(promptFile, configDir string, draft bool, doneWhen string) string {
 	if promptFile == "" {
 		return "prompt_file is missing"
 	}
@@ -480,7 +502,7 @@ func checkPromptFile(promptFile, configDir string, draft bool) string {
 	case draft:
 		return ""
 	}
-	if problem := CheckPromptSize(info.Size()); problem != "" {
+	if problem := CheckPromptSizeFor(info.Size(), doneWhen); problem != "" {
 		return fmt.Sprintf("prompt file %s: %s", promptFile, problem)
 	}
 	return ""

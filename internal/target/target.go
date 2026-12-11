@@ -21,6 +21,9 @@ type Target interface {
 	PutFile(ctx context.Context, remotePath string, data []byte) error
 	// RemoveFile removes the file; a missing file is not an error.
 	RemoveFile(ctx context.Context, path string) error
+	// FileExists reports whether path exists on the target. A leading "~/"
+	// means the (remote) user's home directory.
+	FileExists(ctx context.Context, path string) (bool, error)
 }
 
 // Spawner starts long-lived processes on a target.
@@ -90,6 +93,18 @@ func (f *Fake) RemoveFile(_ context.Context, path string) error {
 		delete(f.files, path)
 	}
 	return f.err
+}
+
+// FileExists reports whether the file was written with PutFile and not
+// removed since, or returns the error set by SetErr.
+func (f *Fake) FileExists(_ context.Context, path string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return false, f.err
+	}
+	_, ok := f.files[path]
+	return ok, nil
 }
 
 // SetErr makes every later call fail with err (nil: succeed).

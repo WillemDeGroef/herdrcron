@@ -81,8 +81,9 @@ var (
 
 // doneWhenNotes say what each done_when value means, next to its picker.
 var doneWhenNotes = map[string]string{
-	"idle": "the run is done when the agent goes idle",
-	"exit": `the run is done only when the agent process exits (for prompts that end with "Then exit.")`,
+	"idle":   "the run is done when the agent goes idle",
+	"exit":   `the run is done only when the agent process exits (for agents that can quit by themselves)`,
+	"signal": "the run is done when the agent signals it is finished (herdrcron adds the line to the prompt)",
 }
 
 // Form messages. Each carries the form's seq.

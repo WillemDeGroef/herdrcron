@@ -278,6 +278,8 @@ func TestFormPickersToggleArgsAndEnv(t *testing.T) {
 	tabs(tm, fDoneWhen-fOverlap)
 	tm.Send(key("space")) // idle → exit
 	waitText(t, tm, "the run is done only when the agent process exits")
+	tm.Send(key("space")) // exit → signal
+	waitText(t, tm, "the run is done when the agent signals it is finished")
 	tabs(tm, fOnDone-fDoneWhen)
 	tm.Send(key("space")) // close_tab → keep_tab
 	tabs(tm, fEnv-fOnDone)
@@ -286,7 +288,7 @@ func TestFormPickersToggleArgsAndEnv(t *testing.T) {
 	p := waitCall(t, f, api.MethodTasksCreate, 1)[0].(api.TaskWriteParams)
 	finalView(t, tm)
 	if p.Task.Target != "vps" || p.Task.Enabled || p.Task.Overlap != "parallel" ||
-		p.Task.DoneWhen != "exit" || p.Task.OnDone != "keep_tab" {
+		p.Task.DoneWhen != "signal" || p.Task.OnDone != "keep_tab" {
 		t.Errorf("task = %+v", p.Task)
 	}
 	if want := []string{"--a", "b c", `d"e`, "f g"}; !reflect.DeepEqual(p.Task.Agent.Args, want) {
