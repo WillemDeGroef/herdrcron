@@ -176,6 +176,11 @@ func taskFields(t Task) []field {
 	if t.DoneWhen == "idle" {
 		doneWhen = nil
 	}
+	// Zero is left out for the same reason.
+	var blockedGrace *yaml.Node
+	if t.BlockedGrace.Duration != 0 {
+		blockedGrace = str(FormatDuration(t.BlockedGrace.Duration))
+	}
 	var env *yaml.Node
 	if len(t.Env) > 0 {
 		env = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
@@ -200,6 +205,7 @@ func taskFields(t Task) []field {
 		{key: "done_when", value: doneWhen},
 		{key: "on_done", value: str(t.OnDone)},
 		{key: "on_blocked", value: str(t.OnBlocked)},
+		{key: "blocked_grace", value: blockedGrace},
 		{key: "env", value: env},
 	}
 }

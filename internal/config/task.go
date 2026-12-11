@@ -37,6 +37,10 @@ type Task struct {
 	OnDone      string            `yaml:"on_done"`
 	OnBlocked   string            `yaml:"on_blocked"`
 	Env         map[string]string `yaml:"env"`
+
+	// BlockedGrace, with on_blocked: stop, is how long a run may stay
+	// blocked before it is stopped. Zero stops it at once.
+	BlockedGrace GraceDuration `yaml:"blocked_grace"`
 }
 
 // Agent is the coding-agent command a run starts.
@@ -50,6 +54,19 @@ type Duration struct{ time.Duration }
 
 // UnmarshalYAML parses a Go duration string.
 func (d *Duration) UnmarshalYAML(n *yaml.Node) error {
+	return parseDuration(n, "timeout", "2h or 30m", &d.Duration)
+}
+
+// GraceDuration is a Duration whose parse error names blocked_grace.
+type GraceDuration struct{ time.Duration }
+
+// UnmarshalYAML parses a Go duration string.
+func (d *GraceDuration) UnmarshalYAML(n *yaml.Node) error {
+	return parseDuration(n, "blocked_grace", "15m", &d.Duration)
+}
+
+// parseDuration decodes n, the value of key, as a Go duration into d.
+func parseDuration(n *yaml.Node, key, example string, d *time.Duration) error {
 	var s string
 	if err := n.Decode(&s); err != nil {
 		return err
@@ -58,10 +75,10 @@ func (d *Duration) UnmarshalYAML(n *yaml.Node) error {
 	if err != nil {
 		// A TypeError lets the decoder go on with the other fields.
 		return &yaml.TypeError{Errors: []string{
-			fmt.Sprintf("line %d: timeout: %q is not a Go duration (for example 2h or 30m)", n.Line, s),
+			fmt.Sprintf("line %d: %s: %q is not a Go duration (for example %s)", n.Line, key, s, example),
 		}}
 	}
-	d.Duration = v
+	*d = v
 	return nil
 }
 
@@ -354,6 +371,12 @@ func validate(t Task, fileID, configDir string, cfg Config, draft bool) error {
 	}
 	if t.Timeout.Duration <= 0 {
 		e.add("timeout", "timeout must be > 0")
+	}
+	switch {
+	case t.BlockedGrace.Duration < 0:
+		e.add("blocked_grace", "blocked_grace must be >= 0")
+	case t.BlockedGrace.Duration > 0 && t.OnBlocked != "stop":
+		e.add("blocked_grace", "blocked_grace needs on_blocked: stop")
 	}
 	if err := checkPausedUntil(t.PausedUntil); err != nil {
 		e.add("paused_until", err.Error())

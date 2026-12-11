@@ -566,3 +566,32 @@ func TestWriteTaskDoneWhen(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteTaskBlockedGrace(t *testing.T) {
+	for grace, want := range map[time.Duration]string{0: "", 15 * time.Minute: "blocked_grace: 15m\n", 90 * time.Minute: "blocked_grace: 1h30m\n"} {
+		path := filepath.Join(t.TempDir(), "nightly.yaml")
+		task := config.DefaultTask("nightly")
+		task.Target, task.Schedule = "local", "@daily"
+		task.Agent.Command = "claude"
+		task.Timeout = config.Duration{Duration: 2 * time.Hour}
+		task.OnBlocked = "stop"
+		task.BlockedGrace.Duration = grace
+		if err := config.WriteTask(path, task, true); err != nil {
+			t.Fatal(err)
+		}
+		got := readFile(t, path)
+		// Zero stays out of the file, so an older binary that rejects
+		// unknown keys still loads it.
+		if want == "" && strings.Contains(got, "blocked_grace") || !strings.Contains(got, want) {
+			t.Errorf("blocked_grace %v written as:\n%s", grace, got)
+		}
+		// The written file reads back with the same grace.
+		back, err := config.ReadTaskLenient(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if back.BlockedGrace.Duration != grace {
+			t.Errorf("read back blocked_grace = %v, want %v", back.BlockedGrace.Duration, grace)
+		}
+	}
+}

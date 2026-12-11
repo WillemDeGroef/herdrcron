@@ -458,3 +458,142 @@ func TestUserStopWithoutATerminalIDStillStops(t *testing.T) {
 		t.Errorf("tab left open")
 	}
 }
+
+// With blocked_grace, a blocked run is stopped once it has stayed blocked
+// for the grace, with a reason that names the block.
+func TestBlockedGraceStopsTheRunWhenTheGraceRunsOut(t *testing.T) {
+	e := newEnv(t)
+	e.herdr.script(working, blocked)
+	task := deps()
+	task.OnBlocked = "stop"
+	task.BlockedGrace.Duration = 15 * time.Minute
+	run := e.start(task)
+	if got := e.statuses(run.ID, 2); !slices.Equal(got, []string{"running", "blocked"}) {
+		t.Fatalf("statuses = %v, want running, blocked", got)
+	}
+	e.clock.Advance(14*time.Minute + 30*time.Second)
+	if e.poll(run.ID) != store.StatusBlocked || len(e.stopSteps()) != 0 {
+		t.Fatalf("stop began %v into the block, before the 15m grace: %q", 14*time.Minute+45*time.Second, e.stopSteps())
+	}
+	e.poll(run.ID) // 15m blocked
+	e.driveStop()
+	got := e.waitEnded(run.ID)
+	if got.Status != store.StatusStopped || got.ExitReason != "blocked for 15m (on_blocked: stop)" {
+		t.Errorf("run = %s %q, want stopped %q", got.Status, got.ExitReason, "blocked for 15m (on_blocked: stop)")
+	}
+	// The blocked notification went out on entry, during the grace. The
+	// stop itself does not notify.
+	if ev := e.events(); !slices.Equal(ev, []string{"blocked"}) {
+		t.Errorf("events = %q, want only blocked", ev)
+	}
+}
+
+// The grace clock starts again each time the run enters blocked.
+func TestBlockedGraceResetsWhenTheRunLeavesBlocked(t *testing.T) {
+	e := newEnv(t)
+	e.herdr.script(blocked, working, blocked)
+	task := deps()
+	task.OnBlocked = "stop"
+	task.BlockedGrace.Duration = 15 * time.Minute
+	run := e.start(task)
+	e.poll(run.ID) // blocked
+	e.clock.Advance(10 * time.Minute)
+	if e.poll(run.ID) != store.StatusRunning {
+		t.Fatalf("run did not go back to running")
+	}
+	e.poll(run.ID) // blocked again: the clock starts here
+	e.clock.Advance(10 * time.Minute)
+	if got := e.poll(run.ID); got != store.StatusBlocked || len(e.stopSteps()) != 0 {
+		t.Fatalf("run = %s, stop steps %q: the grace did not reset", got, e.stopSteps())
+	}
+}
+
+// An idle sample ends the block: a run answered just before the grace runs
+// out is not stopped on the idle poll that follows.
+func TestBlockedGraceDoesNotStopARunThatWentIdle(t *testing.T) {
+	e := newEnv(t)
+	e.herdr.script(working, blocked, idle)
+	task := deps()
+	task.OnBlocked = "stop"
+	task.BlockedGrace.Duration = 15 * time.Minute
+	run := e.start(task)
+	e.poll(run.ID) // running
+	e.poll(run.ID) // blocked
+	e.clock.Advance(15 * time.Minute)
+	e.poll(run.ID) // idle, first of two
+	if steps := e.stopSteps(); len(steps) != 0 {
+		t.Fatalf("stop began on an idle sample: %q", steps)
+	}
+	if got := e.poll(run.ID); got != store.StatusDone {
+		t.Errorf("run = %s, want done", got)
+	}
+}
+
+// The grace clock is in memory. A daemon restart of a run that is still
+// blocked starts it again at the first sample, even when the block had
+// already lasted the grace.
+func TestBlockedGraceRestartsAfterADaemonRestart(t *testing.T) {
+	e := newEnv(t)
+	e.herdr.script(working, blocked)
+	task := deps()
+	task.OnBlocked = "stop"
+	task.BlockedGrace.Duration = 15 * time.Minute
+	run := e.start(task)
+	if got := e.statuses(run.ID, 2); !slices.Equal(got, []string{"running", "blocked"}) {
+		t.Fatalf("statuses = %v, want running, blocked", got)
+	}
+	// 15m since the blocked sample. Keeping the old clock would stop on
+	// the sample Recover takes; a new clock must not.
+	e.clock.Advance(15 * time.Minute)
+	e.restart(task)
+	if got := e.get(run.ID); got.Status != store.StatusBlocked || len(e.stopSteps()) != 0 {
+		t.Fatalf("recovered run = %s, stop steps %q: the grace clock should start again", got.Status, e.stopSteps())
+	}
+
+	e.clock.Advance(14*time.Minute + 30*time.Second)
+	if e.poll(run.ID) != store.StatusBlocked || len(e.stopSteps()) != 0 {
+		t.Fatalf("stop began before a full grace after the restart: %q", e.stopSteps())
+	}
+	e.poll(run.ID) // 15m from the sample after the restart
+	e.driveStop()
+	got := e.waitEnded(run.ID)
+	if got.Status != store.StatusStopped || got.ExitReason != "blocked for 15m (on_blocked: stop)" {
+		t.Errorf("run = %s %q, want stopped %q", got.Status, got.ExitReason, "blocked for 15m (on_blocked: stop)")
+	}
+}
+
+// A single non-blocked sample that does not take the run out of blocked
+// (one un-debounced idle poll or a brief no-agent blip) must not reset the
+// grace clock.
+func TestBlockedGraceDoesNotResetOnTransientNonBlockedSample(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		flicker sample
+	}{
+		{name: "single idle poll", flicker: idle},
+		{name: "brief no-agent blip", flicker: starting},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.herdr.script(working, blocked, tc.flicker, blocked)
+			task := deps()
+			task.OnBlocked = "stop"
+			task.BlockedGrace.Duration = 15 * time.Minute
+			run := e.start(task)
+			if got := e.statuses(run.ID, 2); !slices.Equal(got, []string{"running", "blocked"}) {
+				t.Fatalf("statuses = %v, want running, blocked", got)
+			}
+			e.clock.Advance(10 * time.Minute)
+			if got := e.poll(run.ID); got != store.StatusBlocked || len(e.stopSteps()) != 0 {
+				t.Fatalf("on flicker: status = %s, stop steps = %q", got, e.stopSteps())
+			}
+			e.clock.Advance(5 * time.Minute)
+			e.poll(run.ID) // 15m since the initial blocked sample
+			e.driveStop()
+			got := e.waitEnded(run.ID)
+			if got.Status != store.StatusStopped || got.ExitReason != "blocked for 15m (on_blocked: stop)" {
+				t.Errorf("run = %s %q, want stopped %q", got.Status, got.ExitReason, "blocked for 15m (on_blocked: stop)")
+			}
+		})
+	}
+}

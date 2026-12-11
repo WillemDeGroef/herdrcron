@@ -54,6 +54,7 @@ const (
 	fDoneWhen
 	fOnDone
 	fOnBlocked
+	fBlockedGrace
 	fEnv
 	fPrompt
 )
@@ -295,6 +296,49 @@ func TestFormPickersToggleArgsAndEnv(t *testing.T) {
 	}
 	if want := map[string]string{"FOO": "1", "BAR": "x y"}; !reflect.DeepEqual(p.Task.Env, want) {
 		t.Errorf("env = %v, want %v", p.Task.Env, want)
+	}
+}
+
+func TestFormBlockedGraceRoundTrips(t *testing.T) {
+	f := fixture()
+	d := peppolDetail()
+	d.Task.OnBlocked, d.Task.BlockedGrace = "stop", "15m"
+	f.set(api.MethodTasksUpdate, d)
+	f.set(api.MethodTasksGet, d)
+	tm := startForm(t, newTestModel(f, plain()))
+	selectTask(t, tm, order, "peppol-sh-deps")
+	tm.Send(key("e"))
+	waitText(t, tm, "blocked grace 15m")
+	// The focus starts on name; append to the grace so it reads "15m5s ".
+	tabs(tm, fBlockedGrace-fName)
+	typeText(tm, "5s ")
+	tm.Send(ctrl(tea.KeyCtrlS))
+	p := waitCall(t, f, api.MethodTasksUpdate, 1)[0].(api.TaskWriteParams)
+	finalView(t, tm)
+	if p.Task.OnBlocked != "stop" || p.Task.BlockedGrace != "15m5s" {
+		t.Errorf("on_blocked, blocked_grace = %q, %q, want stop, 15m5s", p.Task.OnBlocked, p.Task.BlockedGrace)
+	}
+}
+
+func TestNewFormBlockedGracePlaceholder(t *testing.T) {
+	tm := startForm(t, newTestModel(fixture(), plain()))
+	tm.Send(key("n"))
+	waitText(t, tm, "with stop, empty stops at once; e.g. 15m")
+	finalView(t, tm)
+}
+
+func TestFormChangingOnBlockedClearsBlockedGraceError(t *testing.T) {
+	f := fixture()
+	f.fail(api.MethodTasksUpdate, &api.Error{Code: api.CodeValidation, Message: "task is invalid", Data: api.ValidationErrorData{
+		Fields: map[string][]string{"blocked_grace": {"blocked_grace needs on_blocked: stop"}}}})
+	tm := openEdit(t, f, newTestModel(f, plain()))
+	tm.Send(ctrl(tea.KeyCtrlS))
+	waitText(t, tm, "blocked_grace needs on_blocked: stop")
+	tabs(tm, fOnBlocked-fName)
+	tm.Send(key(" "))
+	waitText(t, tm, "‹ stop ›")
+	if v := finalView(t, tm); strings.Contains(v, "blocked_grace needs on_blocked: stop") {
+		t.Errorf("stale blocked_grace error stayed after toggling on_blocked:\n%s", v)
 	}
 }
 

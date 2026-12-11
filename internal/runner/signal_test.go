@@ -89,6 +89,28 @@ func TestDoneWhenSignalEndsWhileStillWorking(t *testing.T) {
 	}
 }
 
+// The marker ends a blocked run done, also within an on_blocked: stop grace
+// (#74): the grace does not stop a run that has signalled.
+func TestDoneWhenSignalEndsABlockedRunInItsGrace(t *testing.T) {
+	e := newEnv(t)
+	e.herdr.script(blocked)
+	task := signalTask()
+	task.OnBlocked = "stop"
+	task.BlockedGrace.Duration = 15 * time.Minute
+	run := e.start(task)
+	if got := e.poll(run.ID); got != store.StatusBlocked {
+		t.Fatalf("status = %s, want blocked", got)
+	}
+	e.clock.Advance(10 * time.Minute)
+	e.herdr.touch(markerPath(run.ID))
+	if got := e.poll(run.ID); got != store.StatusDone {
+		t.Fatalf("status after the signal = %s, want done", got)
+	}
+	if r := e.get(run.ID); r.ExitReason != "" {
+		t.Errorf("exit reason = %q, want none: a signalled run is done, not stopped", r.ExitReason)
+	}
+}
+
 // The agent exiting without the marker still ends the run done, as with
 // done_when: exit.
 func TestDoneWhenSignalAgentExitIsDone(t *testing.T) {
