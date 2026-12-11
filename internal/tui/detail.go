@@ -460,6 +460,7 @@ func (m Model) definitionLines() []string {
 		{"done when", def.DoneWhen},
 		{"on done", def.OnDone},
 		{"on blocked", def.OnBlocked},
+		{"blocked grace", def.BlockedGrace},
 		{"env", strings.Join(keys, " ")},
 	}
 	out := []string{"  state         " + stateText(sum.State)}

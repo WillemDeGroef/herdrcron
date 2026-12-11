@@ -17,6 +17,7 @@
   done when     idle  the run is done when the agent goes idle
   on done       close_tab
   on blocked    notify
+  blocked grace empty: stop at once; e.g. 15m
   env           FOO=bar
   prompt        "Update the dependencies." (3 lines)  enter edits it in the editor
 

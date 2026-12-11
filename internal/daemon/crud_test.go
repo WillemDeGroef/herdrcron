@@ -160,6 +160,69 @@ func TestTasksCreateCarriesDoneWhen(t *testing.T) {
 	}
 }
 
+func TestTasksCreateAndUpdateCarryBlockedGrace(t *testing.T) {
+	p := setupUTC(t)
+	c := startWith(t, p, daemon.Options{Version: "test", Clock: clock.NewFake(noon), Targets: fakeTargets()})
+	def := newTaskDef()
+	def.OnBlocked, def.BlockedGrace = "stop", "15m"
+	created := call[api.TaskDetail](t, c, api.MethodTasksCreate, api.TaskWriteParams{Task: def, Prompt: "x"})
+	if created.Task.BlockedGrace != "15m" {
+		t.Errorf("blocked_grace = %q, want 15m", created.Task.BlockedGrace)
+	}
+	if f := taskFile(t, p, "fresh"); !strings.Contains(f, "blocked_grace: 15m") {
+		t.Errorf("task file lacks blocked_grace: 15m:\n%s", f)
+	}
+
+	upd := created.Task
+	upd.BlockedGrace = "1h30m"
+	got := call[api.TaskDetail](t, c, api.MethodTasksUpdate,
+		api.TaskWriteParams{ID: "fresh", Version: created.Version, Task: upd, Prompt: "x"})
+	if got.Task.BlockedGrace != "1h30m" {
+		t.Fatalf("blocked_grace after update = %q, want 1h30m", got.Task.BlockedGrace)
+	}
+
+	// Clearing it stops at once again and drops the key.
+	upd = got.Task
+	upd.BlockedGrace = ""
+	got = call[api.TaskDetail](t, c, api.MethodTasksUpdate,
+		api.TaskWriteParams{ID: "fresh", Version: got.Version, Task: upd, Prompt: "x"})
+	if got.Task.BlockedGrace != "" {
+		t.Errorf("blocked_grace after clearing = %q, want empty", got.Task.BlockedGrace)
+	}
+	if f := taskFile(t, p, "fresh"); strings.Contains(f, "blocked_grace") {
+		t.Errorf("task file still has blocked_grace after clearing:\n%s", f)
+	}
+}
+
+func TestTasksCreateReportsBadDurationsByField(t *testing.T) {
+	p := setupUTC(t)
+	c := startWith(t, p, daemon.Options{Version: "test", Clock: clock.NewFake(noon), Targets: fakeTargets()})
+	def := newTaskDef()
+	def.OnBlocked, def.BlockedGrace, def.Timeout = "stop", "soon", "later"
+	err := c.Call(context.Background(), api.MethodTasksCreate, api.TaskWriteParams{Task: def, Prompt: "x"}, nil)
+	f := fieldErrors(t, rpcErr(t, err, api.CodeValidation))
+	want := map[string]string{
+		"blocked_grace": `"soon" is not a Go duration (for example 15m)`,
+		"timeout":       `"later" is not a Go duration (for example 2h or 30m)`,
+	}
+	for field, msg := range want {
+		if len(f[field]) != 1 || f[field][0] != msg {
+			t.Errorf("%s errors = %q, want only %q", field, f[field], msg)
+		}
+	}
+}
+
+func TestTasksCreateRefusesBlockedGraceWithoutStop(t *testing.T) {
+	p := setupUTC(t)
+	c := startWith(t, p, daemon.Options{Version: "test", Clock: clock.NewFake(noon), Targets: fakeTargets()})
+	def := newTaskDef()
+	def.OnBlocked, def.BlockedGrace = "notify", "15m"
+	err := c.Call(context.Background(), api.MethodTasksCreate, api.TaskWriteParams{Task: def, Prompt: "x"}, nil)
+	if f := fieldErrors(t, rpcErr(t, err, api.CodeValidation)); len(f["blocked_grace"]) == 0 {
+		t.Errorf("field errors = %v, want one for blocked_grace", f)
+	}
+}
+
 func TestTasksCreateDefaultsAMissingDoneWhenToIdle(t *testing.T) {
 	p := setupUTC(t)
 	c := startWith(t, p, daemon.Options{Version: "test", Clock: clock.NewFake(noon), Targets: fakeTargets()})

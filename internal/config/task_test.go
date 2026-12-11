@@ -388,3 +388,38 @@ func TestDoneWhenValues(t *testing.T) {
 		})
 	}
 }
+
+func TestBlockedGraceValues(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		yaml    string
+		want    time.Duration
+		wantErr string
+	}{
+		{name: "omitted is zero", yaml: "", want: 0},
+		{name: "with on_blocked: stop", yaml: "on_blocked: stop\nblocked_grace: 15m\n", want: 15 * time.Minute},
+		{name: "zero with on_blocked: stop", yaml: "on_blocked: stop\nblocked_grace: 0s\n", want: 0},
+		{name: "not a duration", yaml: "on_blocked: stop\nblocked_grace: soon\n", wantErr: "blocked_grace"},
+		{name: "negative", yaml: "on_blocked: stop\nblocked_grace: -5m\n", wantErr: "blocked_grace must be >= 0"},
+		{name: "needs on_blocked: stop", yaml: "blocked_grace: 15m\n", wantErr: "blocked_grace needs on_blocked: stop"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.task("peppol-sh-deps.yaml", validTask+tc.yaml)
+			f.prompt("peppol-sh-deps.md")
+			e := f.only()
+			if tc.wantErr != "" {
+				if e.Err == nil || !strings.Contains(e.Err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want one about %q", e.Err, tc.wantErr)
+				}
+				return
+			}
+			if e.Err != nil {
+				t.Fatalf("unexpected error: %v", e.Err)
+			}
+			if e.Task.BlockedGrace.Duration != tc.want {
+				t.Errorf("blocked_grace = %v, want %v", e.Task.BlockedGrace.Duration, tc.want)
+			}
+		})
+	}
+}

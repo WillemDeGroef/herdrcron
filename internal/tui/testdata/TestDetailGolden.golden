@@ -15,6 +15,7 @@
   done when     exit
   on done       close
   on blocked    notify
+  blocked grace —
   env           FACTORY_MODE GH_TOKEN
 
  Next fires

@@ -203,9 +203,10 @@ type activeRun struct {
 	stopRun  store.Run     // the result of the stop, valid after stopDone
 	stopErr  error
 
-	idlePolls     int  // polls in a row with idle or done
-	sawAgent      bool // herdr detected an agent in the pane at some point
-	promptSamples int  // process-info samples taken
+	idlePolls     int       // polls in a row with idle or done
+	blockedSince  time.Time // first sample of the current block; zero when not blocked
+	sawAgent      bool      // herdr detected an agent in the pane at some point
+	promptSamples int       // process-info samples taken
 }
 
 // New returns a runner with no active runs.
@@ -1142,11 +1143,30 @@ func (r *Runner) track(ctx context.Context, ts *targetState, a *activeRun, p her
 			r.changed(a.run)
 		}
 	}
+	// The sample, not the stored status: the first idle poll keeps the
+	// status until the debounce, but the block is over.
+	if p.AgentStatus != herdr.AgentStatusBlocked {
+		a.blockedSince = time.Time{}
+		return
+	}
+	// The grace counts from the first blocked sample in a row. A run
+	// recovered as blocked starts counting at its first sample after the
+	// restart.
+	now := r.clock.Now()
+	if a.blockedSince.IsZero() {
+		a.blockedSince = now
+	}
 	// On every blocked sample, not only on the change: a run recovered as
 	// blocked has no change. Polls skip a run being stopped, and beginStop
 	// starts at most one stop.
-	if status == store.StatusBlocked && a.task.OnBlocked == "stop" {
+	if a.task.OnBlocked != "stop" {
+		return
+	}
+	switch grace := a.task.BlockedGrace.Duration; {
+	case grace <= 0:
 		r.beginStop(a, store.StatusStopped, "blocked (on_blocked: stop)")
+	case now.Sub(a.blockedSince) >= grace:
+		r.beginStop(a, store.StatusStopped, "blocked for "+config.FormatDuration(grace)+" (on_blocked: stop)")
 	}
 }
 

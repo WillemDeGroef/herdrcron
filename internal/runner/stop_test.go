@@ -458,3 +458,68 @@ func TestUserStopWithoutATerminalIDStillStops(t *testing.T) {
 		t.Errorf("tab left open")
 	}
 }
+
+// With blocked_grace, a blocked run is stopped once it has stayed blocked
+// for the grace, with a reason that names the block.
+func TestBlockedGraceStopsTheRunWhenTheGraceRunsOut(t *testing.T) {
+	e := newEnv(t)
+	e.herdr.script(working, blocked)
+	task := deps()
+	task.OnBlocked = "stop"
+	task.BlockedGrace.Duration = 15 * time.Minute
+	run := e.start(task)
+	if got := e.statuses(run.ID, 2); !slices.Equal(got, []string{"running", "blocked"}) {
+		t.Fatalf("statuses = %v, want running, blocked", got)
+	}
+	e.clock.Advance(14*time.Minute + 30*time.Second)
+	if e.poll(run.ID) != store.StatusBlocked || len(e.stopSteps()) != 0 {
+		t.Fatalf("stop began %v into the block, before the 15m grace: %q", 14*time.Minute+45*time.Second, e.stopSteps())
+	}
+	e.poll(run.ID) // 15m blocked
+	e.driveStop()
+	got := e.waitEnded(run.ID)
+	if got.Status != store.StatusStopped || got.ExitReason != "blocked for 15m (on_blocked: stop)" {
+		t.Errorf("run = %s %q, want stopped %q", got.Status, got.ExitReason, "blocked for 15m (on_blocked: stop)")
+	}
+}
+
+// The grace clock starts again each time the run enters blocked.
+func TestBlockedGraceResetsWhenTheRunLeavesBlocked(t *testing.T) {
+	e := newEnv(t)
+	e.herdr.script(blocked, working, blocked)
+	task := deps()
+	task.OnBlocked = "stop"
+	task.BlockedGrace.Duration = 15 * time.Minute
+	run := e.start(task)
+	e.poll(run.ID) // blocked
+	e.clock.Advance(10 * time.Minute)
+	if e.poll(run.ID) != store.StatusRunning {
+		t.Fatalf("run did not go back to running")
+	}
+	e.poll(run.ID) // blocked again: the clock starts here
+	e.clock.Advance(10 * time.Minute)
+	if got := e.poll(run.ID); got != store.StatusBlocked || len(e.stopSteps()) != 0 {
+		t.Fatalf("run = %s, stop steps %q: the grace did not reset", got, e.stopSteps())
+	}
+}
+
+// An idle sample ends the block: a run answered just before the grace runs
+// out is not stopped on the idle poll that follows.
+func TestBlockedGraceDoesNotStopARunThatWentIdle(t *testing.T) {
+	e := newEnv(t)
+	e.herdr.script(working, blocked, idle)
+	task := deps()
+	task.OnBlocked = "stop"
+	task.BlockedGrace.Duration = 15 * time.Minute
+	run := e.start(task)
+	e.poll(run.ID) // running
+	e.poll(run.ID) // blocked
+	e.clock.Advance(15 * time.Minute)
+	e.poll(run.ID) // idle, first of two
+	if steps := e.stopSteps(); len(steps) != 0 {
+		t.Fatalf("stop began on an idle sample: %q", steps)
+	}
+	if got := e.poll(run.ID); got != store.StatusDone {
+		t.Errorf("run = %s, want done", got)
+	}
+}

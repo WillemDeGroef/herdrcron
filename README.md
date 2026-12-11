@@ -93,11 +93,14 @@ missed: run_once              # skip | run_once
 done_when: idle               # idle (default) | exit
 on_done: close_tab            # close_tab (default) | keep_tab
 on_blocked: notify            # notify | stop
+# blocked_grace: 15m          # only with on_blocked: stop: stop once blocked this long
 ```
 
 Each run opens a tab labelled `hc-<task>-<HHMM>` in a workspace labelled `hc-<repo>` in your default herdr session, launches `<command> <args…> "$(cat <prompt file>)"` there, and follows the pane's agent status until the run is done, blocked, failed, timed out or stopped. With `on_done: close_tab` (the default) the tab closes when the run ends; the last 200 lines of output stay in the run history.
 
 `done_when` decides when a run counts as done. With `idle` (the default) the run ends `done` once herdr reports the agent `done` or `idle` for two polls in a row. Claude Code is also idle when it ends a turn to wait for background subagents or a scheduled wakeup, and `on_done: close_tab` would then close the tab and kill it mid-work. With `exit` an idle agent keeps the run `running`; the run ends `done` only when the agent process has exited and the pane's shell is back in the foreground. The timeout still applies. An agent that crashes or is ended by hand then also counts as `done`. Use `exit` for prompts that tell the agent to exit when it is finished ("Then exit.").
+
+`on_blocked` decides what happens when the agent waits for a person, for example a permission prompt or a question. When the run becomes `blocked`, herdrcron sends a `blocked` notification (see `notify` above). With `notify` (the default) the run stays blocked until someone answers or the timeout ends it. With `stop` the run is stopped at once. Add `blocked_grace: 15m` to `on_blocked: stop` to give a person 15 minutes to answer first: the run is stopped only once it has been blocked for 15 minutes in a row, with status `stopped` and reason `blocked for 15m (on_blocked: stop)`. The clock starts again whenever the run goes back to work. This suits unattended runs whose background subagents can hit a permission prompt.
 
 ### Pane shell
 
