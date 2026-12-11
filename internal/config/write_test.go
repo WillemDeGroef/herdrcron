@@ -537,6 +537,15 @@ func TestValidateSignalPromptReservesRoomForTheTouchLine(t *testing.T) {
 	if len(got) != 1 || !strings.Contains(got[0], "done_when: signal") || !strings.Contains(got[0], "131071") {
 		t.Errorf("prompt_file = %v, want one error naming the signal line and the 131071-byte limit", got)
 	}
+	// A prompt already above MaxPromptBytes on its own still reports its
+	// actual byte count, not n+SignalPromptOverhead.
+	over := config.MaxPromptBytes + 1
+	writeFile(t, path, strings.Repeat("a", over))
+	ve = asValidationError(t, config.Validate(task, task.ID, f.dir, f.cfg))
+	got = ve.ByField()["prompt_file"]
+	if len(got) != 1 || !strings.Contains(got[0], "131072 bytes") || !strings.Contains(got[0], "done_when: signal") {
+		t.Errorf("prompt_file (over limit) = %v, want actual size 131072 bytes and done_when: signal", got)
+	}
 }
 
 func TestWriteTaskDoneWhen(t *testing.T) {

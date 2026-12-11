@@ -12,12 +12,23 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 )
 
 // Local is the Target for the machine herdrcron itself runs on. It runs
 // commands directly, never through a shell.
-type Local struct{}
+type Local struct {
+	statMu   sync.Mutex
+	inFlight map[string]*statCall
+	statFn   func(string) (os.FileInfo, error) // nil means os.Stat; tests override
+}
+
+type statCall struct {
+	done chan struct{}
+	ok   bool
+	err  error
+}
 
 var (
 	_ Target  = (*Local)(nil)
@@ -105,8 +116,10 @@ func (*Local) RemoveFile(_ context.Context, path string) error {
 
 // FileExists reports whether path exists. A leading "~/" means the user's
 // home directory. A cancelled context returns before, or without waiting
-// out, a Stat that does not come back (a stuck network mount).
-func (*Local) FileExists(ctx context.Context, path string) (bool, error) {
+// out, a Stat that does not come back (a stuck network mount). Concurrent
+// or repeated calls for the same stuck path share the in-flight Stat so a
+// hung mount does not leak goroutines on every poll.
+func (l *Local) FileExists(ctx context.Context, path string) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -114,28 +127,39 @@ func (*Local) FileExists(ctx context.Context, path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	type result struct {
-		ok  bool
-		err error
-	}
-	ch := make(chan result, 1)
-	go func() {
-		_, err := os.Stat(p)
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				ch <- result{false, nil}
-				return
-			}
-			ch <- result{false, fmt.Errorf("file exists: %w", err)}
-			return
+	l.statMu.Lock()
+	c := l.inFlight[p]
+	if c == nil {
+		c = &statCall{done: make(chan struct{})}
+		if l.inFlight == nil {
+			l.inFlight = map[string]*statCall{}
 		}
-		ch <- result{true, nil}
-	}()
+		l.inFlight[p] = c
+		stat := l.statFn
+		if stat == nil {
+			stat = os.Stat
+		}
+		go func() {
+			_, err := stat(p)
+			switch {
+			case err == nil:
+				c.ok = true
+			case errors.Is(err, fs.ErrNotExist):
+			default:
+				c.err = fmt.Errorf("file exists: %w", err)
+			}
+			l.statMu.Lock()
+			delete(l.inFlight, p)
+			l.statMu.Unlock()
+			close(c.done)
+		}()
+	}
+	l.statMu.Unlock()
 	select {
 	case <-ctx.Done():
 		return false, ctx.Err()
-	case r := <-ch:
-		return r.ok, r.err
+	case <-c.done:
+		return c.ok, c.err
 	}
 }
 

@@ -36,8 +36,17 @@ func TestSSHIntegration(t *testing.T) {
 	}
 
 	path := "~/.cache/herdrcron/runs/hc-integration.md"
+	if err := s.RemoveFile(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.FileExists(ctx, path); err != nil || ok {
+		t.Errorf("before PutFile: FileExists = %v, %v; want false, nil", ok, err)
+	}
 	if err := s.PutFile(ctx, path, []byte(nasty)); err != nil {
 		t.Fatal(err)
+	}
+	if ok, err := s.FileExists(ctx, path); err != nil || !ok {
+		t.Errorf("after PutFile: FileExists = %v, %v; want true, nil", ok, err)
 	}
 	out, err = s.Exec(ctx, []string{"sh", "-c", `cat "$HOME/.cache/herdrcron/runs/hc-integration.md"`}, nil)
 	if err != nil || string(out) != nasty {
@@ -45,6 +54,9 @@ func TestSSHIntegration(t *testing.T) {
 	}
 	if err := s.RemoveFile(ctx, path); err != nil {
 		t.Fatal(err)
+	}
+	if ok, err := s.FileExists(ctx, path); err != nil || ok {
+		t.Errorf("after RemoveFile: FileExists = %v, %v; want false, nil", ok, err)
 	}
 
 	_, err = s.Exec(ctx, []string{"sh", "-c", "exit 7"}, nil)

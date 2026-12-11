@@ -435,13 +435,15 @@ const MaxPromptBytes = 131071
 // launch when its line and this constant disagree.
 const SignalPromptOverhead = 104
 
+const promptLimitAdvice = "(one command-line argument); keep long instructions in a file in the repo and refer to it"
+
 // CheckPromptSize reports the problem with a prompt of n bytes, or "" when
 // it is within MaxPromptBytes.
 func CheckPromptSize(n int64) string {
 	if n <= MaxPromptBytes {
 		return ""
 	}
-	return fmt.Sprintf("prompt is %d bytes; the limit is %d (one command-line argument); keep long instructions in a file in the repo and refer to it", n, MaxPromptBytes)
+	return fmt.Sprintf("prompt is %d bytes; the limit is %d %s", n, MaxPromptBytes, promptLimitAdvice)
 }
 
 // CheckPromptSizeFor is CheckPromptSize for a prompt that will be launched
@@ -454,10 +456,7 @@ func CheckPromptSizeFor(n int64, doneWhen string) string {
 	if n+int64(SignalPromptOverhead) <= MaxPromptBytes {
 		return ""
 	}
-	if n <= MaxPromptBytes {
-		return fmt.Sprintf("prompt is %d bytes; done_when: signal adds %d bytes of instructions, past the limit of %d (one command-line argument); keep long instructions in a file in the repo and refer to it", n, SignalPromptOverhead, MaxPromptBytes)
-	}
-	return CheckPromptSize(n + int64(SignalPromptOverhead))
+	return fmt.Sprintf("prompt is %d bytes; done_when: signal adds %d bytes of instructions, past the limit of %d %s", n, SignalPromptOverhead, MaxPromptBytes, promptLimitAdvice)
 }
 
 // checkPromptFile reports a problem with prompt_file. A draft's prompt file

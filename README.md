@@ -172,7 +172,7 @@ To roll back:
 
 4. Install the old binary and start the daemon (`herdrcron install-service` from the old binary, or `herdrcron daemon`).
 
-Nothing else has to change. Every schema change so far only added tables and columns, and an older binary leaves what it does not know alone: the columns above, and the tables `global_pause`, `queued_fires`, `pending_cleanups` and `lost_creates`, which arrived without a new schema version. Config and task files have not changed format since #15 (PR #32), except for `done_when` (#71): a task file with `done_when: exit` or `done_when: signal` (#73) is `invalid` for an older binary, which rejects unknown keys. Remove the line, or set the task back to `idle` in the TUI before you roll back. The default `idle` is never written to the file. To upgrade again, just start the newer binary: it sees the columns are already there and keeps the data.
+Nothing else has to change. Every schema change so far only added tables and columns, and an older binary leaves what it does not know alone: the columns above, and the tables `global_pause`, `queued_fires`, `pending_cleanups` and `lost_creates`, which arrived without a new schema version. Config and task files have not changed format since #15 (PR #32), except for `done_when` (#71): a task file with `done_when: exit` or `done_when: signal` (#73) is `invalid` for an older binary, which rejects unknown keys (before #71) or unknown values (before #73). Remove the line, or set the task back to `idle` in the TUI before you roll back. The default `idle` is never written to the file. To upgrade again, just start the newer binary: it sees the columns are already there and keeps the data.
 
 While an older binary runs, it lacks what the newer one did with that data:
 

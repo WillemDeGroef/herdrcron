@@ -1008,8 +1008,8 @@ func (r *Runner) livePane(runID string) (store.Run, *targetState, error) {
 
 // PollTarget runs step 7 once for every active run on the target: one
 // `herdr pane list` covers them all. Panes without an agent, and idle/done
-// panes of done_when: exit runs, get one `pane process-info` each, to see
-// whether the command has ended. A done_when: signal run's marker is
+// panes of done_when: exit or signal runs, get one `pane process-info` each,
+// to see whether the command has ended. A done_when: signal run's marker is
 // checked in parallel with that list and with the other runs; a slow
 // check does not hold the run's lock. Runs being stopped are skipped: the
 // stop decides their end. A target that answers gets the stops finished
@@ -1056,13 +1056,21 @@ func (r *Runner) pollTarget(ctx context.Context, name string) {
 
 	// In parallel with the pane list: a check that hangs stays inside its
 	// own timeout and does not hold a run lock, so Stop and the other runs
-	// proceed. The channel is buffered so a probe can finish after this
-	// poll has already returned (the pane list failed, or the server is
-	// gone) without blocking.
-	markers, nMarkers := r.startMarkerProbes(ctx, ts, runs)
+	// proceed. The probes use a per-poll child context so an early return
+	// (the pane list failed, or the server is gone) cancels them and waits
+	// for them to exit before pollTarget returns.
+	probeCtx, cancelProbes := context.WithCancel(ctx)
+	markers, nMarkers, waitProbes := r.startMarkerProbes(probeCtx, ts, runs)
+	defer func() {
+		cancelProbes()
+		waitProbes()
+	}()
 
 	panes, err := ts.herdr.PaneList(ctx)
 	r.observe(ts, name, err, true)
+	if err != nil {
+		cancelProbes()
+	}
 	if herdr.IsCode(err, herdr.CodeServerNotRunning) {
 		// The server and every pane in it are gone (a host reboot, say).
 		// The next launch must start the server again.
@@ -1114,8 +1122,9 @@ type markerResult struct {
 }
 
 // startMarkerProbes starts one marker check per done_when: signal run.
-// The checks run concurrently and do not hold the run lock.
-func (r *Runner) startMarkerProbes(ctx context.Context, ts *targetState, runs []*activeRun) (<-chan markerResult, int) {
+// The checks run concurrently and do not hold the run lock. The returned
+// wait func blocks until every started probe goroutine has exited.
+func (r *Runner) startMarkerProbes(ctx context.Context, ts *targetState, runs []*activeRun) (<-chan markerResult, int, func()) {
 	n := 0
 	for _, a := range runs {
 		if a.task.DoneWhen == "signal" {
@@ -1123,18 +1132,21 @@ func (r *Runner) startMarkerProbes(ctx context.Context, ts *targetState, runs []
 		}
 	}
 	if n == 0 {
-		return nil, 0
+		return nil, 0, func() {}
 	}
 	ch := make(chan markerResult, n)
+	var wg sync.WaitGroup
+	wg.Add(n)
 	for _, a := range runs {
 		if a.task.DoneWhen != "signal" {
 			continue
 		}
 		go func(a *activeRun) {
+			defer wg.Done()
 			ch <- markerResult{a: a, ok: r.markerPresent(ctx, ts, a)}
 		}(a)
 	}
-	return ch, n
+	return ch, n, wg.Wait
 }
 
 // applyPoll applies one pane sample to a run. signalled is true when a
@@ -1249,13 +1261,15 @@ func (r *Runner) track(ctx context.Context, ts *targetState, a *activeRun, p her
 // so the check gets one. It does not hold the run lock: the caller applies
 // the result later, and a slow check must not stall Stop or another run.
 func (r *Runner) markerPresent(ctx context.Context, ts *targetState, a *activeRun) bool {
-	ctx, cancel := context.WithTimeout(ctx, markerCheckTimeout)
+	checkCtx, cancel := context.WithTimeout(ctx, markerCheckTimeout)
 	defer cancel()
-	ok, err := ts.t.FileExists(ctx, markerPath(a.run.ID))
+	ok, err := ts.t.FileExists(checkCtx, markerPath(a.run.ID))
 	if err != nil {
-		// The poll was cancelled (the daemon is stopping). Quiet, as a
-		// deadline is not: that one is a check that did not answer.
-		if errors.Is(err, context.Canceled) {
+		// The poll was cancelled (the daemon is stopping, or PaneList
+		// failed). Quiet, as a deadline is not: that one is a check that
+		// did not answer. Check checkCtx.Err() as well because a killed
+		// ssh process returns an exit error rather than context.Canceled.
+		if errors.Is(err, context.Canceled) || errors.Is(checkCtx.Err(), context.Canceled) {
 			return false
 		}
 		a.log.Warn("cannot check the done marker", "err", err)

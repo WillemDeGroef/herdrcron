@@ -215,6 +215,41 @@ func TestSlowMarkerCheckDoesNotStallAnotherRunOrStop(t *testing.T) {
 	}
 }
 
+// When PaneList fails (here because the herdr server is gone), pollTarget
+// cancels in-flight marker probes and waits for them to exit before
+// returning, instead of leaving them running against the target.
+func TestFailedPaneListCancelsInFlightMarkerProbes(t *testing.T) {
+	e := newEnv(t)
+	e.herdr.script(working)
+	run := e.start(signalTask())
+
+	entered, release := e.herdr.holdExists(markerPath(run.ID))
+	t.Cleanup(func() { close(release) })
+
+	e.herdr.mu.Lock()
+	e.herdr.serverDown = true
+	e.herdr.mu.Unlock()
+
+	pollDone := make(chan struct{})
+	go func() {
+		e.runner.PollTarget(e.ctx, "local")
+		close(pollDone)
+	}()
+	select {
+	case <-pollDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("PollTarget did not cancel and finish the held marker probe")
+	}
+	select {
+	case <-entered:
+	default:
+		t.Fatal("PollTarget returned before the marker probe exited")
+	}
+	if got := e.get(run.ID).Status; got != store.StatusLost {
+		t.Fatalf("status = %s, want lost", got)
+	}
+}
+
 // An idle agent that never signals runs into the timeout, and the stop
 // removes the run files too.
 func TestDoneWhenSignalIdleAgentTimesOut(t *testing.T) {
