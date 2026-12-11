@@ -46,6 +46,8 @@ const (
 	// reasonPaneReplaced is why a run ends lost when its pane id comes
 	// back as a new shell after a herdr server restart.
 	reasonPaneReplaced = "pane replaced: herdr server restarted"
+	// markerCheckTimeout caps one check for a done_when: signal marker.
+	markerCheckTimeout = 30 * time.Second
 )
 
 // ErrNotActive is returned by Stop, ReadOutput and PaneHasAgent for a run
@@ -1176,8 +1178,12 @@ func (r *Runner) track(ctx context.Context, ts *targetState, a *activeRun, p her
 }
 
 // signalled reports whether the agent of a done_when: signal run has
-// created its marker file. A check that fails counts as not yet.
+// created its marker file. A check that fails counts as not yet. The poll's
+// context has no deadline, and an ssh over a dead ControlMaster can hang, so
+// the check gets one: it runs with a.mu held.
 func (r *Runner) signalled(ctx context.Context, ts *targetState, a *activeRun) bool {
+	ctx, cancel := context.WithTimeout(ctx, markerCheckTimeout)
+	defer cancel()
 	ok, err := ts.t.FileExists(ctx, markerPath(a.run.ID))
 	if err != nil {
 		a.log.Warn("cannot check the done marker", "err", err)
