@@ -278,6 +278,47 @@ func TestTasksUpdatePreservesDoneWhenWhenOmitted(t *testing.T) {
 	}
 }
 
+func TestTasksUpdatePreservesBlockedGraceWhenOmitted(t *testing.T) {
+	p := setupUTC(t)
+	c := startWith(t, p, daemon.Options{Version: "test", Clock: clock.NewFake(noon), Targets: fakeTargets()})
+	def := newTaskDef()
+	def.OnBlocked, def.BlockedGrace = "stop", "15m"
+	created := call[api.TaskDetail](t, c, api.MethodTasksCreate, api.TaskWriteParams{Task: def, Prompt: "x"})
+
+	// Simulate an older client whose TaskDef has no blocked_grace field.
+	omitGrace := func(version string, task api.TaskDef) map[string]any {
+		b, err := json.Marshal(task)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		delete(m, "blocked_grace")
+		return map[string]any{"id": "fresh", "version": version, "task": m, "prompt": "x"}
+	}
+
+	upd := created.Task
+	upd.Name = "Renamed"
+	got := call[api.TaskDetail](t, c, api.MethodTasksUpdate, omitGrace(created.Version, upd))
+	if got.Task.BlockedGrace != "15m" {
+		t.Fatalf("blocked_grace after omitted update = %q, want 15m", got.Task.BlockedGrace)
+	}
+	if f := taskFile(t, p, "fresh"); !strings.Contains(f, "blocked_grace: 15m") {
+		t.Errorf("task file lost blocked_grace: 15m:\n%s", f)
+	}
+
+	// If an older client switches on_blocked back to notify, do not keep the
+	// old grace (which would fail validation with an error it cannot fix).
+	upd = got.Task
+	upd.OnBlocked = "notify"
+	got = call[api.TaskDetail](t, c, api.MethodTasksUpdate, omitGrace(got.Version, upd))
+	if got.Task.OnBlocked != "notify" || got.Task.BlockedGrace != "" {
+		t.Fatalf("after switching to notify: on_blocked=%q blocked_grace=%q", got.Task.OnBlocked, got.Task.BlockedGrace)
+	}
+}
+
 func TestTasksUpdateChangesTheFilesAndRefusesAStaleVersion(t *testing.T) {
 	p := setupUTC(t)
 	c := startWith(t, p, daemon.Options{Version: "test", Clock: clock.NewFake(noon), Targets: fakeTargets()})

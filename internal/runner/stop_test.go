@@ -561,3 +561,39 @@ func TestBlockedGraceRestartsAfterADaemonRestart(t *testing.T) {
 		t.Errorf("run = %s %q, want stopped %q", got.Status, got.ExitReason, "blocked for 15m (on_blocked: stop)")
 	}
 }
+
+// A single non-blocked sample that does not take the run out of blocked
+// (one un-debounced idle poll or a brief no-agent blip) must not reset the
+// grace clock.
+func TestBlockedGraceDoesNotResetOnTransientNonBlockedSample(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		flicker sample
+	}{
+		{name: "single idle poll", flicker: idle},
+		{name: "brief no-agent blip", flicker: starting},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.herdr.script(working, blocked, tc.flicker, blocked)
+			task := deps()
+			task.OnBlocked = "stop"
+			task.BlockedGrace.Duration = 15 * time.Minute
+			run := e.start(task)
+			if got := e.statuses(run.ID, 2); !slices.Equal(got, []string{"running", "blocked"}) {
+				t.Fatalf("statuses = %v, want running, blocked", got)
+			}
+			e.clock.Advance(10 * time.Minute)
+			if got := e.poll(run.ID); got != store.StatusBlocked || len(e.stopSteps()) != 0 {
+				t.Fatalf("on flicker: status = %s, stop steps = %q", got, e.stopSteps())
+			}
+			e.clock.Advance(5 * time.Minute)
+			e.poll(run.ID) // 15m since the initial blocked sample
+			e.driveStop()
+			got := e.waitEnded(run.ID)
+			if got.Status != store.StatusStopped || got.ExitReason != "blocked for 15m (on_blocked: stop)" {
+				t.Errorf("run = %s %q, want stopped %q", got.Status, got.ExitReason, "blocked for 15m (on_blocked: stop)")
+			}
+		})
+	}
+}

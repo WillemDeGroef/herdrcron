@@ -1016,7 +1016,7 @@ func (r *Runner) pollTarget(ctx context.Context, name string) {
 		if d <= 0 || now.Before(a.run.StartedAt.Add(d)) {
 			return false
 		}
-		r.beginStop(a, store.StatusTimeout, "timeout after "+formatDuration(d))
+		r.beginStop(a, store.StatusTimeout, "timeout after "+config.FormatDuration(d))
 		return true
 	})
 	if len(runs) == 0 {
@@ -1143,10 +1143,13 @@ func (r *Runner) track(ctx context.Context, ts *targetState, a *activeRun, p her
 			r.changed(a.run)
 		}
 	}
-	// The sample, not the stored status: the first idle poll keeps the
-	// status until the debounce, but the block is over.
-	if p.AgentStatus != herdr.AgentStatusBlocked {
+	// Reset the grace clock only when the run actually leaves blocked.
+	// Still skip stopping on a non-blocked sample (such as the first idle
+	// poll before debounce) so an answered run finishes done.
+	if status != store.StatusBlocked {
 		a.blockedSince = time.Time{}
+	}
+	if p.AgentStatus != herdr.AgentStatusBlocked {
 		return
 	}
 	// The grace counts from the first blocked sample in a row. A run
@@ -1976,16 +1979,4 @@ func (r *Runner) startWorkerLocked(name string) {
 			}
 		}
 	}()
-}
-
-// formatDuration is d without zero trailing units: 2h, 1h30m, 45s.
-func formatDuration(d time.Duration) string {
-	s := d.String()
-	if strings.HasSuffix(s, "m0s") {
-		s = strings.TrimSuffix(s, "0s")
-	}
-	if strings.HasSuffix(s, "h0m") {
-		s = strings.TrimSuffix(s, "0m")
-	}
-	return s
 }

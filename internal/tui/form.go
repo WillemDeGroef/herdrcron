@@ -602,9 +602,13 @@ func (m Model) formKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 }
 
 // edited drops the problems shown for field key: they were about the
-// value the user just changed.
+// value the user just changed. Changing on_blocked also clears a stale
+// cross-field error on blocked_grace.
 func (s *formState) edited(key string) {
 	delete(s.errs, key)
+	if key == "on_blocked" {
+		delete(s.errs, "blocked_grace")
+	}
 }
 
 func (m Model) nextField() Model {

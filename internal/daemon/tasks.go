@@ -248,6 +248,19 @@ func (d *daemon) tasksUpdate(ctx context.Context, params json.RawMessage) (any, 
 			p.Task.DoneWhen = lt.DoneWhen
 		}
 	}
+	if !taskFieldPresent(params, "blocked_grace") && p.Task.OnBlocked == "stop" {
+		// A client that predates blocked_grace omits the key; keep the task's
+		// existing value instead of silently clearing it.
+		var existing time.Duration
+		if old.Err == nil {
+			existing = old.Task.BlockedGrace.Duration
+		} else if lt, _ := config.ReadTaskLenient(old.File); lt.BlockedGrace.Duration > 0 {
+			existing = lt.BlockedGrace.Duration
+		}
+		if existing > 0 {
+			p.Task.BlockedGrace = config.FormatDuration(existing)
+		}
+	}
 	t, fe := d.draft(p.Task, p.Prompt)
 	if t.ID != p.ID {
 		fe["id"] = []string{fmt.Sprintf("id cannot change (task %q)", p.ID)}
@@ -701,4 +714,18 @@ func taskFromDef(def api.TaskDef) (config.Task, map[string]string) {
 	t.Timeout = config.Duration{Duration: parse("timeout", def.Timeout, "2h or 30m")}
 	t.BlockedGrace = config.GraceDuration{Duration: parse("blocked_grace", def.BlockedGrace, "15m")}
 	return t, problems
+}
+
+// taskFieldPresent reports whether field is present on params.task in the raw
+// JSON-RPC params. It distinguishes an older client omitting a new field from a
+// current client sending an empty value to clear it.
+func taskFieldPresent(params json.RawMessage, field string) bool {
+	var raw struct {
+		Task map[string]json.RawMessage `json:"task"`
+	}
+	if json.Unmarshal(params, &raw) != nil {
+		return false
+	}
+	_, ok := raw.Task[field]
+	return ok
 }

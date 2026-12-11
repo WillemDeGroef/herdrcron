@@ -325,6 +325,21 @@ func TestNewFormBlockedGracePlaceholder(t *testing.T) {
 	finalView(t, tm)
 }
 
+func TestFormChangingOnBlockedClearsBlockedGraceError(t *testing.T) {
+	f := fixture()
+	f.fail(api.MethodTasksUpdate, &api.Error{Code: api.CodeValidation, Message: "task is invalid", Data: api.ValidationErrorData{
+		Fields: map[string][]string{"blocked_grace": {"blocked_grace needs on_blocked: stop"}}}})
+	tm := openEdit(t, f, newTestModel(f, plain()))
+	tm.Send(ctrl(tea.KeyCtrlS))
+	waitText(t, tm, "blocked_grace needs on_blocked: stop")
+	tabs(tm, fOnBlocked-fName)
+	tm.Send(key(" "))
+	waitText(t, tm, "‹ stop ›")
+	if v := finalView(t, tm); strings.Contains(v, "blocked_grace needs on_blocked: stop") {
+		t.Errorf("stale blocked_grace error stayed after toggling on_blocked:\n%s", v)
+	}
+}
+
 func TestFormRefusesBadArgsAndEnvLocally(t *testing.T) {
 	f := fixture()
 	tm := startForm(t, newTestModel(f, plain()))
