@@ -212,7 +212,7 @@ func (m Model) buildForm(def api.TaskDef, prompt, version string, editing bool) 
 	for key, p := range map[string]string{
 		"timezone": tz, "paused_until": "empty, RFC 3339 time or indefinite", "agent.args": "e.g. --flag 'two words'",
 		"prompt_file": "empty: prompts/<id>.md", "timeout": "e.g. 2h",
-		"blocked_grace": "empty: stop at once; e.g. 15m", "env": "e.g. KEY=VALUE OTHER='two words'",
+		"blocked_grace": "with stop, empty stops at once; e.g. 15m", "env": "e.g. KEY=VALUE OTHER='two words'",
 	} {
 		s.field(key).input.Placeholder = p
 	}

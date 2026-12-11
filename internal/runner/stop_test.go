@@ -481,6 +481,11 @@ func TestBlockedGraceStopsTheRunWhenTheGraceRunsOut(t *testing.T) {
 	if got.Status != store.StatusStopped || got.ExitReason != "blocked for 15m (on_blocked: stop)" {
 		t.Errorf("run = %s %q, want stopped %q", got.Status, got.ExitReason, "blocked for 15m (on_blocked: stop)")
 	}
+	// The blocked notification went out on entry, during the grace. The
+	// stop itself does not notify.
+	if ev := e.events(); !slices.Equal(ev, []string{"blocked"}) {
+		t.Errorf("events = %q, want only blocked", ev)
+	}
 }
 
 // The grace clock starts again each time the run enters blocked.
@@ -521,5 +526,38 @@ func TestBlockedGraceDoesNotStopARunThatWentIdle(t *testing.T) {
 	}
 	if got := e.poll(run.ID); got != store.StatusDone {
 		t.Errorf("run = %s, want done", got)
+	}
+}
+
+// The grace clock is in memory. A daemon restart of a run that is still
+// blocked starts it again at the first sample, even when the block had
+// already lasted the grace.
+func TestBlockedGraceRestartsAfterADaemonRestart(t *testing.T) {
+	e := newEnv(t)
+	e.herdr.script(working, blocked)
+	task := deps()
+	task.OnBlocked = "stop"
+	task.BlockedGrace.Duration = 15 * time.Minute
+	run := e.start(task)
+	if got := e.statuses(run.ID, 2); !slices.Equal(got, []string{"running", "blocked"}) {
+		t.Fatalf("statuses = %v, want running, blocked", got)
+	}
+	// 15m since the blocked sample. Keeping the old clock would stop on
+	// the sample Recover takes; a new clock must not.
+	e.clock.Advance(15 * time.Minute)
+	e.restart(task)
+	if got := e.get(run.ID); got.Status != store.StatusBlocked || len(e.stopSteps()) != 0 {
+		t.Fatalf("recovered run = %s, stop steps %q: the grace clock should start again", got.Status, e.stopSteps())
+	}
+
+	e.clock.Advance(14*time.Minute + 30*time.Second)
+	if e.poll(run.ID) != store.StatusBlocked || len(e.stopSteps()) != 0 {
+		t.Fatalf("stop began before a full grace after the restart: %q", e.stopSteps())
+	}
+	e.poll(run.ID) // 15m from the sample after the restart
+	e.driveStop()
+	got := e.waitEnded(run.ID)
+	if got.Status != store.StatusStopped || got.ExitReason != "blocked for 15m (on_blocked: stop)" {
+		t.Errorf("run = %s %q, want stopped %q", got.Status, got.ExitReason, "blocked for 15m (on_blocked: stop)")
 	}
 }

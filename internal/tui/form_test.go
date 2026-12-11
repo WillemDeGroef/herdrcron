@@ -321,7 +321,7 @@ func TestFormBlockedGraceRoundTrips(t *testing.T) {
 func TestNewFormBlockedGracePlaceholder(t *testing.T) {
 	tm := startForm(t, newTestModel(fixture(), plain()))
 	tm.Send(key("n"))
-	waitText(t, tm, "empty: stop at once; e.g. 15m")
+	waitText(t, tm, "with stop, empty stops at once; e.g. 15m")
 	finalView(t, tm)
 }
 
