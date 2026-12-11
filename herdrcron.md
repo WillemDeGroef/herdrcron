@@ -79,11 +79,12 @@ missed: run_once              # skip | run_once
 done_when: idle               # idle (default) | exit; see Run steps, step 7
 on_done: close_tab            # close_tab (default) | keep_tab
 on_blocked: notify            # notify | stop
+# blocked_grace: 15m          # only with on_blocked: stop: stop once blocked this long
 env:                          # optional extra env vars for the agent
   FOO: bar
 ```
 
-Validation on load and on every write: `id` matches `^[a-z0-9][a-z0-9-]{0,62}$`; target exists; schedule parses; prompt file exists; timeout > 0. An invalid file does not stop the daemon. The task shows state `invalid` with the error text in the TUI.
+Validation on load and on every write: `id` matches `^[a-z0-9][a-z0-9-]{0,62}$`; target exists; schedule parses; prompt file exists; timeout > 0; `blocked_grace`, when set, is >= 0, and a value above zero needs `on_blocked: stop`. An invalid file does not stop the daemon. The task shows state `invalid` with the error text in the TUI.
 
 ### Run record (SQLite table `runs`)
 
@@ -166,7 +167,7 @@ A `herdr` package on top of `Target` wraps the herdr CLI commands and parses JSO
 6. Launch: `herdr pane run <pane> "cd <cwd> && env HERDRCRON_RUN_ID=<id> <ENV…> <command> <args…> \"$(cat <prompt-path>)\""`. The prompt goes in as the first argument, so there is no need to wait for the agent's input prompt. Set the run to `running`. (For herdr 0.9.1, `docs/herdr-findings.md` moves `cd` and `env` into `tab create --cwd/--env`.)
 7. Track: poll every 15 s (`poll_interval`) with one call that returns the pane list and agent status for all active runs on that target. Map status:
    - `working` → `running`.
-   - `blocked` → `blocked`; on the first change, notify (see Configuration). With `on_blocked: stop`, stop the run.
+   - `blocked` → `blocked`; on the first change, notify (see Configuration). With `on_blocked: stop`, stop the run (step 10) with status `stopped`: at once without `blocked_grace`, reason `blocked (on_blocked: stop)`; with `blocked_grace`, once the run has been blocked that long, reason `blocked for <grace> (on_blocked: stop)`. The grace clock starts at the first `blocked` sample and starts again each time the run leaves `blocked`; a run recovered as `blocked` after a daemon restart starts it at its first sample. The notification still goes out on entry, so a person can answer during the grace.
    - `done` or `idle` for 2 polls in a row (debounce) → `done`. This is `done_when: idle`, the default.
    - With `done_when: exit`, `done` or `idle` alone keeps the run `running`: the agent may only be waiting on background subagents, a wakeup or a background task. The run ends `done` when a `pane process-info` sample shows the shell back in the foreground, so the agent process has exited, whether herdr still reports the agent `idle` or no agent at all. An agent that exits is then `done`, not `failed`, even one that crashed or was ended with `/exit`: herdrcron cannot tell those apart from a clean exit. The timeout still applies. Use it for prompts that end with "Then exit."
    - Pane gone → `lost`. (For herdr 0.9.1, `docs/herdr-findings.md` also ends a run `lost` when a restarted herdr server restored its pane id as a new shell.)

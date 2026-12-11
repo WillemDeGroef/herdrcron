@@ -148,14 +148,14 @@ func (d *daemon) draft(def api.TaskDef, prompt string) (config.Task, fieldErrors
 	if problem := config.CheckPromptSize(int64(len(prompt))); problem != "" {
 		fe.add("prompt", problem)
 	}
-	t, timeoutErr := taskFromDef(def)
-	if timeoutErr != nil {
-		fe.add("timeout", timeoutErr.Error())
+	t, parseErrs := taskFromDef(def)
+	for field, msg := range parseErrs {
+		fe.add(field, msg)
 	}
 	var verr *config.ValidationError
 	if err := config.ValidateDraft(t, d.configDir, d.config()); errors.As(err, &verr) {
 		for field, msgs := range verr.ByField() {
-			if field == "timeout" && timeoutErr != nil {
+			if _, ok := parseErrs[field]; ok {
 				continue // already said why
 			}
 			for _, m := range msgs {
@@ -246,6 +246,19 @@ func (d *daemon) tasksUpdate(ctx context.Context, params json.RawMessage) (any, 
 			p.Task.DoneWhen = old.Task.DoneWhen
 		} else if lt, _ := config.ReadTaskLenient(old.File); slices.Contains(config.EnumValues("done_when"), lt.DoneWhen) {
 			p.Task.DoneWhen = lt.DoneWhen
+		}
+	}
+	if !taskFieldPresent(params, "blocked_grace") && p.Task.OnBlocked == "stop" {
+		// A client that predates blocked_grace omits the key; keep the task's
+		// existing value instead of silently clearing it.
+		var existing time.Duration
+		if old.Err == nil {
+			existing = old.Task.BlockedGrace.Duration
+		} else if lt, _ := config.ReadTaskLenient(old.File); lt.BlockedGrace.Duration > 0 {
+			existing = lt.BlockedGrace.Duration
+		}
+		if existing > 0 {
+			p.Task.BlockedGrace = config.FormatDuration(existing)
 		}
 	}
 	t, fe := d.draft(p.Task, p.Prompt)
@@ -661,12 +674,16 @@ func taskDef(t config.Task) api.TaskDef {
 	if t.Timeout.Duration > 0 {
 		def.Timeout = config.FormatDuration(t.Timeout.Duration)
 	}
+	if t.BlockedGrace.Duration != 0 {
+		def.BlockedGrace = config.FormatDuration(t.BlockedGrace.Duration)
+	}
 	return def
 }
 
-// taskFromDef is the task an API definition describes. A timeout that
-// does not parse is returned as an error, with the timeout left zero.
-func taskFromDef(def api.TaskDef) (config.Task, error) {
+// taskFromDef is the task an API definition describes. A timeout or
+// blocked_grace that does not parse is left zero and its problem returned
+// by field name; the map is nil when both parse.
+func taskFromDef(def api.TaskDef) (config.Task, map[string]string) {
 	t := config.Task{
 		ID: def.ID, Name: def.Name, Target: def.Target, Cwd: def.Cwd, Schedule: def.Schedule, Timezone: def.Timezone,
 		Enabled: def.Enabled, PausedUntil: def.PausedUntil,
@@ -680,13 +697,35 @@ func taskFromDef(def api.TaskDef) (config.Task, error) {
 	if t.DoneWhen == "" { // a client that predates done_when
 		t.DoneWhen = config.DefaultTask(t.ID).DoneWhen
 	}
-	if def.Timeout == "" {
-		return t, nil
+	var problems map[string]string
+	parse := func(field, s, example string) time.Duration {
+		if s == "" {
+			return 0
+		}
+		v, err := time.ParseDuration(s)
+		if err != nil {
+			if problems == nil {
+				problems = map[string]string{}
+			}
+			problems[field] = fmt.Sprintf("%q is not a Go duration (for example %s)", s, example)
+		}
+		return v
 	}
-	timeout, err := time.ParseDuration(def.Timeout)
-	if err != nil {
-		return t, fmt.Errorf("%q is not a Go duration (for example 2h or 30m)", def.Timeout)
+	t.Timeout = config.Duration{Duration: parse("timeout", def.Timeout, "2h or 30m")}
+	t.BlockedGrace = config.GraceDuration{Duration: parse("blocked_grace", def.BlockedGrace, "15m")}
+	return t, problems
+}
+
+// taskFieldPresent reports whether field is present on params.task in the raw
+// JSON-RPC params. It distinguishes an older client omitting a new field from a
+// current client sending an empty value to clear it.
+func taskFieldPresent(params json.RawMessage, field string) bool {
+	var raw struct {
+		Task map[string]json.RawMessage `json:"task"`
 	}
-	t.Timeout = config.Duration{Duration: timeout}
-	return t, nil
+	if json.Unmarshal(params, &raw) != nil {
+		return false
+	}
+	_, ok := raw.Task[field]
+	return ok
 }

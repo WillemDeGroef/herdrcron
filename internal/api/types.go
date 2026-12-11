@@ -305,6 +305,12 @@ type TaskDef struct {
 	OnDone      string            `json:"on_done"`
 	OnBlocked   string            `json:"on_blocked"`
 	Env         map[string]string `json:"env,omitempty"`
+
+	// BlockedGrace is a Go duration string, empty for none: with on_blocked
+	// "stop", how long a run may stay blocked before it is stopped. No
+	// omitempty so tasks.update can tell a clear ("") from an older client
+	// omitting the field.
+	BlockedGrace string `json:"blocked_grace"`
 }
 
 // AgentDef is the agent command of a TaskDef.

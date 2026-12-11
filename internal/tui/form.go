@@ -200,6 +200,7 @@ func (m Model) buildForm(def api.TaskDef, prompt, version string, editing bool) 
 		pick("done_when", "done when", doneWhenValues, doneWhen),
 		pick("on_done", "on done", onDoneValues, def.OnDone),
 		pick("on_blocked", "on blocked", onBlockedValues, def.OnBlocked),
+		text("blocked_grace", "blocked grace", def.BlockedGrace),
 		text("env", "env", envText(def.Env)),
 		{key: "prompt", label: "prompt", kind: kindPrompt},
 	}
@@ -210,7 +211,8 @@ func (m Model) buildForm(def api.TaskDef, prompt, version string, editing bool) 
 	}
 	for key, p := range map[string]string{
 		"timezone": tz, "paused_until": "empty, RFC 3339 time or indefinite", "agent.args": "e.g. --flag 'two words'",
-		"prompt_file": "empty: prompts/<id>.md", "timeout": "e.g. 2h", "env": "e.g. KEY=VALUE OTHER='two words'",
+		"prompt_file": "empty: prompts/<id>.md", "timeout": "e.g. 2h",
+		"blocked_grace": "with stop, empty stops at once; e.g. 15m", "env": "e.g. KEY=VALUE OTHER='two words'",
 	} {
 		s.field(key).input.Placeholder = p
 	}
@@ -294,6 +296,7 @@ func (s formState) def() (api.TaskDef, map[string][]string) {
 		Agent:      api.AgentDef{Command: strings.TrimSpace(s.get("agent.command"))},
 		PromptFile: strings.TrimSpace(s.get("prompt_file")), Timeout: strings.TrimSpace(s.get("timeout")),
 		Overlap: s.get("overlap"), Missed: s.get("missed"), DoneWhen: s.get("done_when"), OnDone: s.get("on_done"), OnBlocked: s.get("on_blocked"),
+		BlockedGrace: strings.TrimSpace(s.get("blocked_grace")),
 	}
 	args, err := splitWords(s.get("agent.args"))
 	if err != nil {
@@ -599,9 +602,13 @@ func (m Model) formKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 }
 
 // edited drops the problems shown for field key: they were about the
-// value the user just changed.
+// value the user just changed. Changing on_blocked also clears a stale
+// cross-field error on blocked_grace.
 func (s *formState) edited(key string) {
 	delete(s.errs, key)
+	if key == "on_blocked" {
+		delete(s.errs, "blocked_grace")
+	}
 }
 
 func (m Model) nextField() Model {

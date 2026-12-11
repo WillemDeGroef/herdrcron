@@ -72,6 +72,20 @@ func TestDetailShowsDefinition(t *testing.T) {
 	}
 }
 
+func TestDetailShowsBlockedGrace(t *testing.T) {
+	f := fixture()
+	d := coordinatorDetail()
+	d.Task.OnBlocked, d.Task.BlockedGrace = "stop", "20m"
+	f.set(api.MethodTasksGet, d)
+	tm := openCoordinatorDetail(t, f)
+	view := finalView(t, tm)
+	for _, s := range []string{"on blocked    stop", "blocked grace 20m"} {
+		if !strings.Contains(view, s) {
+			t.Errorf("detail lacks %q:\n%s", s, view)
+		}
+	}
+}
+
 // openCoordinatorDetail starts the TUI and opens the detail of factory-coordinator.
 func openCoordinatorDetail(t *testing.T, f *fakeBackend) *teatest.TestModel {
 	t.Helper()
