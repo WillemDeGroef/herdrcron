@@ -46,7 +46,13 @@ func (e *env) stopSteps() []string {
 				k += " " + x
 			}
 			out = append(out, k)
-		case "pane read", "tab close":
+		case "pane read":
+			// The read for a blocked notification (40 lines) is not part
+			// of a stop; the stop's output tail is 200 lines.
+			if flag(c, "--lines") != "40" {
+				out = append(out, cmd)
+			}
+		case "tab close":
 			out = append(out, cmd)
 		}
 	}

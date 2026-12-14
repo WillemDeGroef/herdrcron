@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/WillemDeGroef/herdrcron/internal/config"
 	"github.com/WillemDeGroef/herdrcron/internal/store"
@@ -123,4 +124,68 @@ func RunMessage(r store.Run) string {
 		what += ": " + r.ExitReason
 	}
 	return fmt.Sprintf("herdrcron: %s %s (target %s, run %s)", r.TaskID, what, r.Target, r.ID)
+}
+
+// PaneLines and PaneBytes cap the pane text in a blocked notification: a
+// permission dialog or a question fits, and the message stays within the
+// limits of common notifiers (Pushover allows 1024 characters).
+const (
+	PaneLines = 20
+	PaneBytes = 1000
+)
+
+// BlockedMessage is RunMessage for a blocked run, followed by a blank line
+// and the last lines of the agent's pane, so the notification shows what
+// is being asked. Trailing spaces and blank lines are trimmed, and the
+// text is capped at PaneLines lines and PaneBytes bytes, keeping the
+// bottom of the pane. With no pane text it is RunMessage.
+func BlockedMessage(r store.Run, pane string) string {
+	msg := RunMessage(r)
+	if excerpt := paneExcerpt(pane); excerpt != "" {
+		msg += "\n\n" + excerpt
+	}
+	return msg
+}
+
+func paneExcerpt(pane string) string {
+	lines := strings.Split(strings.ReplaceAll(pane, "\r\n", "\n"), "\n")
+	for i, l := range lines {
+		lines[i] = strings.TrimRight(l, " \t\r")
+	}
+	for len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	if len(lines) > PaneLines {
+		lines = lines[len(lines)-PaneLines:]
+	}
+	// Keep the whole lines from the bottom that fit.
+	size, start := 0, len(lines)
+	for start > 0 {
+		n := len(lines[start-1])
+		if start < len(lines) {
+			n++ // the newline after it
+		}
+		if size+n > PaneBytes {
+			break
+		}
+		size += n
+		start--
+	}
+	if start == len(lines) && start > 0 {
+		// Not even the last line fits: keep its end.
+		return "…" + tailBytes(lines[start-1], PaneBytes-len("…"))
+	}
+	return strings.Join(lines[start:], "\n")
+}
+
+// tailBytes returns the end of s in at most n bytes, cut at a rune start.
+func tailBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	i := len(s) - n
+	for i < len(s) && !utf8.RuneStart(s[i]) {
+		i++
+	}
+	return s[i:]
 }

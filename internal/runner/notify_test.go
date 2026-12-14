@@ -2,6 +2,7 @@ package runner_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -103,5 +104,52 @@ func TestTimeoutNotifies(t *testing.T) {
 	e.waitEnded(run.ID)
 	if got := e.events(); !slices.Equal(got, []string{"timeout"}) {
 		t.Errorf("events = %q, want timeout", got)
+	}
+}
+
+const permissionDialog = "● Bash(rm -rf build)\n" +
+	"╭──────────────────────────────╮\n" +
+	"│ Bash command                 │\n" +
+	"│   rm -rf build               │\n" +
+	"│ Do you want to proceed?      │\n" +
+	"│ ❯ 1. Yes                     │\n" +
+	"│   2. No                      │\n" +
+	"╰──────────────────────────────╯\n\n\n"
+
+func TestBlockedNotificationShowsTheLastLinesOfThePane(t *testing.T) {
+	e := newEnv(t)
+	e.herdr.output = permissionDialog
+	e.herdr.script(working, blocked)
+	run := e.start(deps())
+	e.statuses(run.ID, 2)
+	notes := e.notifications()
+	if len(notes) != 1 || notes[0].event != "blocked" {
+		t.Fatalf("notifications = %q, want one blocked", notes)
+	}
+	want := "herdrcron: deps blocked (target local, run " + run.ID + ")\n\n" + strings.TrimRight(permissionDialog, "\n")
+	if notes[0].message != want {
+		t.Errorf("message =\n%s\nwant\n%s", notes[0].message, want)
+	}
+	if c := e.lastCall("herdr", "pane", "read"); !slices.Equal(c, []string{"herdr", "pane", "read", run.HerdrPane, "--source", "recent-unwrapped", "--lines", "40"}) {
+		t.Errorf("pane read = %q, want the last 40 unwrapped lines", c)
+	}
+}
+
+func TestBlockedNotificationIsSentWhenThePaneCannotBeRead(t *testing.T) {
+	e := newEnv(t)
+	e.herdr.output = permissionDialog
+	e.herdr.failRead = true
+	e.herdr.script(working, blocked)
+	run := e.start(deps())
+	e.statuses(run.ID, 2)
+	notes := e.notifications()
+	if len(notes) != 1 || notes[0].event != "blocked" {
+		t.Fatalf("notifications = %q, want one blocked", notes)
+	}
+	if want := "herdrcron: deps blocked (target local, run " + run.ID + ")"; notes[0].message != want {
+		t.Errorf("message = %q, want %q", notes[0].message, want)
+	}
+	if !strings.Contains(string(e.log.Bytes()), "cannot read the blocked pane") {
+		t.Errorf("log = %s, want a warning about the pane read", e.log.Bytes())
 	}
 }

@@ -94,6 +94,7 @@ type fakeHerdr struct {
 	preflight      string // stderr line of a failing preflight; "" = ok
 	resolvedCwd    string // what the preflight prints; "" = the cwd as given
 	output         string // pane read text
+	failRead       bool   // pane read fails
 	failRun        bool   // pane run fails
 	// loseRunReply: pane run types the command, then the target drops
 	// before the reply arrives and stays unreachable.
@@ -425,6 +426,9 @@ func (f *fakeHerdr) Exec(_ context.Context, argv []string, _ io.Reader) ([]byte,
 	case "pane read":
 		if p, found := f.panes[argv[3]]; !found || p.closed {
 			return nil, herdrErr(herdr.CodePaneNotFound)
+		}
+		if f.failRead {
+			return nil, errors.New("pane read failed")
 		}
 		return []byte(f.output), nil
 	case "pane process-info":

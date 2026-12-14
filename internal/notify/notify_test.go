@@ -5,9 +5,11 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/WillemDeGroef/herdrcron/internal/config"
 	"github.com/WillemDeGroef/herdrcron/internal/notify"
@@ -152,5 +154,82 @@ func TestRunMessage(t *testing.T) {
 	r.ExitReason = "stale reason must not appear in blocked notification"
 	if got, want := notify.RunMessage(r), "herdrcron: deps blocked (target local, run 01JRUN)"; got != want {
 		t.Errorf("RunMessage blocked with exit_reason = %q, want %q (no exit_reason)", got, want)
+	}
+}
+
+func TestBlockedMessageShowsTheLastLinesOfThePane(t *testing.T) {
+	r := store.Run{ID: "01JRUN", TaskID: "deps", Target: "local", Status: store.StatusBlocked}
+	pane := "old output\n" +
+		"╭──────────────────────────────╮   \n" +
+		"│ Bash command                 │\n" +
+		"│   rm -rf build               │\n" +
+		"│ Do you want to proceed?      │\n" +
+		"│ ❯ 1. Yes                     │\n" +
+		"│   2. No                      │\n" +
+		"╰──────────────────────────────╯\n" +
+		"   \n\n\n"
+	want := "herdrcron: deps blocked (target local, run 01JRUN)\n\n" +
+		"old output\n" +
+		"╭──────────────────────────────╮\n" +
+		"│ Bash command                 │\n" +
+		"│   rm -rf build               │\n" +
+		"│ Do you want to proceed?      │\n" +
+		"│ ❯ 1. Yes                     │\n" +
+		"│   2. No                      │\n" +
+		"╰──────────────────────────────╯"
+	if got := notify.BlockedMessage(r, pane); got != want {
+		t.Errorf("BlockedMessage =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestBlockedMessageWithoutPaneTextIsTheRunMessage(t *testing.T) {
+	r := store.Run{ID: "01JRUN", TaskID: "deps", Target: "local", Status: store.StatusBlocked}
+	for _, pane := range []string{"", "  \n\n \t\n"} {
+		if got, want := notify.BlockedMessage(r, pane), "herdrcron: deps blocked (target local, run 01JRUN)"; got != want {
+			t.Errorf("BlockedMessage(%q) = %q, want %q", pane, got, want)
+		}
+	}
+}
+
+func TestBlockedMessageKeepsAtMostTheLast20Lines(t *testing.T) {
+	r := store.Run{ID: "01JRUN", TaskID: "deps", Target: "local", Status: store.StatusBlocked}
+	var lines []string
+	for i := 1; i <= 30; i++ {
+		lines = append(lines, "line "+strconv.Itoa(i))
+	}
+	got := notify.BlockedMessage(r, strings.Join(lines, "\n")+"\n")
+	want := "herdrcron: deps blocked (target local, run 01JRUN)\n\n" + strings.Join(lines[10:], "\n")
+	if got != want {
+		t.Errorf("BlockedMessage =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestBlockedMessageCapsThePaneTextAt1000Bytes(t *testing.T) {
+	r := store.Run{ID: "01JRUN", TaskID: "deps", Target: "local", Status: store.StatusBlocked}
+	long := strings.Repeat("é", 400) // 800 bytes
+	pane := long + "\n" + long + "\nDo you want to proceed?\n"
+	got := notify.BlockedMessage(r, pane)
+	excerpt := strings.TrimPrefix(got, "herdrcron: deps blocked (target local, run 01JRUN)\n\n")
+	if len(excerpt) > 1000 {
+		t.Errorf("excerpt is %d bytes, want at most 1000", len(excerpt))
+	}
+	if !utf8.ValidString(excerpt) {
+		t.Errorf("excerpt is not valid UTF-8: %q", excerpt)
+	}
+	if want := long + "\nDo you want to proceed?"; excerpt != want {
+		t.Errorf("excerpt = %q, want the whole last lines that fit (the first long line dropped whole)", excerpt)
+	}
+}
+
+func TestBlockedMessageCutsASingleOverlongLineFromItsStart(t *testing.T) {
+	r := store.Run{ID: "01JRUN", TaskID: "deps", Target: "local", Status: store.StatusBlocked}
+	line := strings.Repeat("é", 600) + "the end" // 1207 bytes
+	got := notify.BlockedMessage(r, line)
+	excerpt := strings.TrimPrefix(got, "herdrcron: deps blocked (target local, run 01JRUN)\n\n")
+	if len(excerpt) > 1000 || !utf8.ValidString(excerpt) {
+		t.Errorf("excerpt is %d bytes (valid UTF-8 %v), want at most 1000 valid", len(excerpt), utf8.ValidString(excerpt))
+	}
+	if !strings.HasPrefix(excerpt, "…") || !strings.HasSuffix(excerpt, "the end") {
+		t.Errorf("excerpt = %q, want … then the end of the line", excerpt)
 	}
 }
