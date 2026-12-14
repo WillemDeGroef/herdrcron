@@ -529,10 +529,10 @@ func TestBlockedGraceDoesNotStopARunThatWentIdle(t *testing.T) {
 	}
 }
 
-// The grace clock is in memory. A daemon restart of a run that is still
-// blocked starts it again at the first sample, even when the block had
-// already lasted the grace.
-func TestBlockedGraceRestartsAfterADaemonRestart(t *testing.T) {
+// The grace clock is stored with the run. A run blocked for 10m of a 15m
+// grace and recovered by a restarted daemon is stopped 5m after the restart,
+// not 15m.
+func TestBlockedGraceSurvivesADaemonRestart(t *testing.T) {
 	e := newEnv(t)
 	e.herdr.script(working, blocked)
 	task := deps()
@@ -542,23 +542,107 @@ func TestBlockedGraceRestartsAfterADaemonRestart(t *testing.T) {
 	if got := e.statuses(run.ID, 2); !slices.Equal(got, []string{"running", "blocked"}) {
 		t.Fatalf("statuses = %v, want running, blocked", got)
 	}
-	// 15m since the blocked sample. Keeping the old clock would stop on
-	// the sample Recover takes; a new clock must not.
-	e.clock.Advance(15 * time.Minute)
+	enteredBlocked := e.clock.Now()
+	if got := e.get(run.ID).BlockedSince; !got.Equal(enteredBlocked) {
+		t.Fatalf("stored BlockedSince = %v, want %v", got, enteredBlocked)
+	}
+	e.clock.Advance(10 * time.Minute)
 	e.restart(task)
 	if got := e.get(run.ID); got.Status != store.StatusBlocked || len(e.stopSteps()) != 0 {
-		t.Fatalf("recovered run = %s, stop steps %q: the grace clock should start again", got.Status, e.stopSteps())
+		t.Fatalf("recovered run = %s, stop steps %q: want blocked and no stop yet", got.Status, e.stopSteps())
+	}
+	if got := e.get(run.ID).BlockedSince; !got.Equal(enteredBlocked) {
+		t.Fatalf("BlockedSince after restart = %v, want the stored %v", got, enteredBlocked)
+	}
+
+	e.clock.Advance(4*time.Minute + 30*time.Second)
+	if e.poll(run.ID) != store.StatusBlocked || len(e.stopSteps()) != 0 {
+		t.Fatalf("stop began before the grace ran out: %q", e.stopSteps())
+	}
+	e.clock.Advance(30 * time.Second)
+	e.poll(run.ID) // 15m since the run entered blocked, 5m after the restart
+	e.driveStop()
+	got := e.waitEnded(run.ID)
+	if got.Status != store.StatusStopped || got.ExitReason != "blocked for 15m (on_blocked: stop)" {
+		t.Errorf("run = %s %q, want stopped %q", got.Status, got.ExitReason, "blocked for 15m (on_blocked: stop)")
+	}
+}
+
+// A run recovered as blocked without a stored time (stored before schema
+// version 4) starts its clock at its first sample after the restart, and
+// storing that time sends no second blocked notification.
+func TestBlockedGraceOfARunWithoutAStoredTimeStartsAtTheFirstSample(t *testing.T) {
+	e := newEnv(t)
+	e.herdr.script(working, blocked)
+	task := deps()
+	task.OnBlocked = "stop"
+	task.BlockedGrace.Duration = 15 * time.Minute
+	run := e.start(task)
+	if got := e.statuses(run.ID, 2); !slices.Equal(got, []string{"running", "blocked"}) {
+		t.Fatalf("statuses = %v, want running, blocked", got)
+	}
+	stored := e.get(run.ID)
+	stored.BlockedSince = time.Time{}
+	if err := e.store.UpdateRun(e.ctx, stored); err != nil {
+		t.Fatal(err)
+	}
+	countBlocked := func() int {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		n := 0
+		for _, note := range e.notes {
+			if note.event == config.EventBlocked {
+				n++
+			}
+		}
+		return n
+	}
+	before := countBlocked()
+	e.clock.Advance(15 * time.Minute)
+	e.restart(task)
+	restartedAt := e.clock.Now()
+	if got := e.get(run.ID); got.Status != store.StatusBlocked || len(e.stopSteps()) != 0 {
+		t.Fatalf("recovered run = %s, stop steps %q: the clock should start again", got.Status, e.stopSteps())
+	}
+	if got := e.get(run.ID).BlockedSince; !got.Equal(restartedAt) {
+		t.Fatalf("stored BlockedSince = %v, want the first sample after the restart %v", got, restartedAt)
+	}
+	if got := countBlocked(); got != before {
+		t.Errorf("blocked notifications = %d after the restart, want %d", got, before)
 	}
 
 	e.clock.Advance(14*time.Minute + 30*time.Second)
 	if e.poll(run.ID) != store.StatusBlocked || len(e.stopSteps()) != 0 {
 		t.Fatalf("stop began before a full grace after the restart: %q", e.stopSteps())
 	}
-	e.poll(run.ID) // 15m from the sample after the restart
+	e.clock.Advance(30 * time.Second)
+	e.poll(run.ID)
 	e.driveStop()
-	got := e.waitEnded(run.ID)
-	if got.Status != store.StatusStopped || got.ExitReason != "blocked for 15m (on_blocked: stop)" {
-		t.Errorf("run = %s %q, want stopped %q", got.Status, got.ExitReason, "blocked for 15m (on_blocked: stop)")
+	if got := e.waitEnded(run.ID); got.Status != store.StatusStopped {
+		t.Errorf("run = %s, want stopped", got.Status)
+	}
+}
+
+// A run that leaves blocked clears the stored time, so a later block and a
+// restart count from the new block.
+func TestLeavingBlockedClearsTheStoredBlockedSince(t *testing.T) {
+	e := newEnv(t)
+	e.herdr.script(working, blocked, working)
+	task := deps()
+	task.OnBlocked = "stop"
+	task.BlockedGrace.Duration = 15 * time.Minute
+	run := e.start(task)
+	if got := e.statuses(run.ID, 2); !slices.Equal(got, []string{"running", "blocked"}) {
+		t.Fatalf("statuses = %v, want running, blocked", got)
+	}
+	if e.get(run.ID).BlockedSince.IsZero() {
+		t.Fatal("stored BlockedSince is zero while blocked")
+	}
+	if got := e.poll(run.ID); got != store.StatusRunning {
+		t.Fatalf("status = %s, want running", got)
+	}
+	if got := e.get(run.ID).BlockedSince; !got.IsZero() {
+		t.Errorf("stored BlockedSince after leaving blocked = %v, want zero", got)
 	}
 }
 

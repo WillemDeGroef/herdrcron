@@ -222,7 +222,6 @@ type activeRun struct {
 	stopErr  error
 
 	idlePolls     int       // polls in a row with idle or done
-	blockedSince  time.Time // first sample of the current block; zero when not blocked
 	sawAgent      bool      // herdr detected an agent in the pane at some point
 	promptSamples int       // process-info samples taken
 }
@@ -1237,32 +1236,40 @@ func (r *Runner) track(ctx context.Context, ts *targetState, a *activeRun, p her
 		// Unknown status with an agent: running, as the spec says.
 		a.idlePolls, status = 0, store.StatusRunning
 	}
-	if status != a.run.Status {
-		a.log.Info("run status changed", "from", a.run.Status, "to", status, "agent_status", p.AgentStatus)
+	// The grace clock is the run's BlockedSince, stored with the run so a
+	// restarted daemon keeps it. It starts at the first blocked sample and
+	// is reset only when the run actually leaves blocked: a non-blocked
+	// sample that keeps the status (such as the first idle poll before
+	// debounce) keeps it. A run recovered as blocked without a stored time
+	// (stored before schema version 4) starts it at its first sample.
+	now := r.clock.Now()
+	blockedSince := a.run.BlockedSince
+	if status != store.StatusBlocked {
+		blockedSince = time.Time{}
+	} else if blockedSince.IsZero() && p.AgentStatus == herdr.AgentStatusBlocked {
+		blockedSince = now
+	}
+	statusChanged := status != a.run.Status
+	if statusChanged || !blockedSince.Equal(a.run.BlockedSince) {
+		if statusChanged {
+			a.log.Info("run status changed", "from", a.run.Status, "to", status, "agent_status", p.AgentStatus)
+		}
 		r.mu.Lock()
-		a.run.Status = status
+		a.run.Status, a.run.BlockedSince = status, blockedSince
 		r.mu.Unlock()
 		if err := r.store.UpdateRun(ctx, a.run); err != nil {
 			a.log.Error("cannot store run status", "err", err)
-		} else {
+		} else if statusChanged {
+			// Only a status change is a change for listeners: a blocked
+			// notification goes out on entry, not when a recovered run
+			// first stores its clock.
 			r.changed(a.run)
 		}
 	}
-	// Reset the grace clock only when the run actually leaves blocked.
-	// Still skip stopping on a non-blocked sample (such as the first idle
-	// poll before debounce) so an answered run finishes done.
-	if status != store.StatusBlocked {
-		a.blockedSince = time.Time{}
-	}
+	// Still skip stopping on a non-blocked sample so an answered run
+	// finishes done.
 	if p.AgentStatus != herdr.AgentStatusBlocked {
 		return
-	}
-	// The grace counts from the first blocked sample in a row. A run
-	// recovered as blocked starts counting at its first sample after the
-	// restart.
-	now := r.clock.Now()
-	if a.blockedSince.IsZero() {
-		a.blockedSince = now
 	}
 	// On every blocked sample, not only on the change: a run recovered as
 	// blocked has no change. Polls skip a run being stopped, and beginStop
@@ -1273,7 +1280,7 @@ func (r *Runner) track(ctx context.Context, ts *targetState, a *activeRun, p her
 	switch grace := a.task.BlockedGrace.Duration; {
 	case grace <= 0:
 		r.beginStop(a, store.StatusStopped, "blocked (on_blocked: stop)")
-	case now.Sub(a.blockedSince) >= grace:
+	case now.Sub(a.run.BlockedSince) >= grace:
 		r.beginStop(a, store.StatusStopped, "blocked for "+config.FormatDuration(grace)+" (on_blocked: stop)")
 	}
 }
@@ -1357,6 +1364,7 @@ func (r *Runner) endRun(ctx context.Context, a *activeRun, status, reason string
 	failedToStart := a.run.Status == store.StatusStarting
 	endedAt := r.clock.Now()
 	a.run.Status, a.run.ExitReason, a.run.EndedAt = status, reason, endedAt
+	a.run.BlockedSince = time.Time{}
 	if status == store.StatusDropped {
 		// The run never started. Both times are the moment it was dropped.
 		a.run.StartedAt = endedAt
