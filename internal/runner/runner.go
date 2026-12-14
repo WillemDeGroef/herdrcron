@@ -1243,13 +1243,13 @@ func (r *Runner) track(ctx context.Context, ts *targetState, a *activeRun, p her
 	// debounce) keeps it. A run recovered as blocked without a stored time
 	// (stored before schema version 4) starts it at its first sample.
 	now := r.clock.Now()
+	statusChanged := status != a.run.Status
 	blockedSince := a.run.BlockedSince
 	if status != store.StatusBlocked {
 		blockedSince = time.Time{}
-	} else if blockedSince.IsZero() && p.AgentStatus == herdr.AgentStatusBlocked {
+	} else if (statusChanged || blockedSince.IsZero()) && p.AgentStatus == herdr.AgentStatusBlocked {
 		blockedSince = now
 	}
-	statusChanged := status != a.run.Status
 	if statusChanged || !blockedSince.Equal(a.run.BlockedSince) {
 		if statusChanged {
 			a.log.Info("run status changed", "from", a.run.Status, "to", status, "agent_status", p.AgentStatus)
