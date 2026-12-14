@@ -575,13 +575,20 @@ func TestRunLoopFiresOnTheFakeClock(t *testing.T) {
 		}
 	})
 
-	waitFor(t, "scheduler waits on the clock", func() bool { return e.clock.Waiters() > 0 })
+	// Advance only once the loop is parked. "Waiters() > 0" is not enough:
+	// a waiter left by an earlier pass counts too, and advancing while the
+	// loop sits between Tick and clock.After makes it wait from a stale now,
+	// a minute past the advanced clock. setTasks before Run leaves a reload
+	// pending, so the loop waits twice before it parks: two waiters.
+	waitFor(t, "scheduler parks on the clock", func() bool { return e.clock.Waiters() == 2 })
 	e.clock.Advance(time.Minute)
 	waitFor(t, "a run is recorded", func() bool { return len(e.runs("hourly")) == 1 })
 
 	// Tasks set while the loop runs are scheduled too.
 	e.setTasks(valid(task("hourly", "@hourly"), task("soon", "@every 1m")))
-	waitFor(t, "scheduler waits again", func() bool { return e.clock.Waiters() > 0 })
+	// Both fired; the loop parks again after the fire (maxWait) and after
+	// this reload: two waiters, both at 13:01.
+	waitFor(t, "scheduler parks again", func() bool { return e.clock.Waiters() == 2 })
 	e.clock.Advance(time.Minute)
 	waitFor(t, "the new task fires", func() bool { return len(e.runs("soon")) == 1 })
 }
