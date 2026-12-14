@@ -11,6 +11,11 @@ import (
 	"github.com/charmbracelet/x/exp/teatest"
 )
 
+// waitLimit bounds every wall-clock wait in these tests. It is generous
+// because a full-suite go test -race run can stall a test for seconds; a
+// passing test never waits that long.
+const waitLimit = 15 * time.Second
+
 // start runs m in a teatest program and waits until the task list shows.
 func start(t *testing.T, m Model) *teatest.TestModel {
 	t.Helper()
@@ -22,7 +27,7 @@ func start(t *testing.T, m Model) *teatest.TestModel {
 func waitText(t *testing.T, tm *teatest.TestModel, s string) {
 	t.Helper()
 	teatest.WaitFor(t, tm.Output(), func(b []byte) bool { return bytes.Contains(b, []byte(s)) },
-		teatest.WithDuration(3*time.Second), teatest.WithCheckInterval(10*time.Millisecond))
+		teatest.WithDuration(waitLimit), teatest.WithCheckInterval(10*time.Millisecond))
 }
 
 func key(s string) tea.KeyMsg {
@@ -45,7 +50,7 @@ func key(s string) tea.KeyMsg {
 func finalView(t *testing.T, tm *teatest.TestModel) string {
 	t.Helper()
 	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
-	return tm.FinalModel(t, teatest.WithFinalTimeout(3*time.Second)).View()
+	return tm.FinalModel(t, teatest.WithFinalTimeout(waitLimit)).View()
 }
 
 func TestMainScreenGolden(t *testing.T) {

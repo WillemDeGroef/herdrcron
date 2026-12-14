@@ -1,9 +1,11 @@
 package tui
 
 import (
+	"bytes"
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +18,7 @@ import (
 // waitCall waits until f has received n calls of method and returns them.
 func waitCall(t *testing.T, f *fakeBackend, method string, n int) []any {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(waitLimit)
 	for {
 		got := f.callsOf(method)
 		if len(got) >= n {
@@ -254,7 +256,7 @@ func TestQuitLeavesDaemonAlone(t *testing.T) {
 	f := fixture()
 	tm := start(t, newTestModel(f, plain()))
 	tm.Send(key("q"))
-	tm.WaitFinished(t, teatest.WithFinalTimeout(3*time.Second))
+	tm.WaitFinished(t, teatest.WithFinalTimeout(waitLimit))
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, c := range f.calls {
@@ -422,29 +424,31 @@ func TestEndedRunIsNoLongerStoppable(t *testing.T) {
 func TestReconnectsAfterLostStream(t *testing.T) {
 	f := fixture()
 	tm := start(t, newTestModel(f, plain()))
+	// The re-read shows a task the first read did not have, so the test can
+	// wait for the frame of the re-read: that same update clears the banner.
 	f.mu.Lock()
+	tl := f.results[api.MethodTasksList].(api.TasksListResult)
+	tl.Tasks = append(slices.Clone(tl.Tasks), api.TaskSummary{ID: "added-while-away", Target: "local",
+		Schedule: "@hourly", State: api.StateIdle, Enabled: true, NextFireAt: ts(time.Minute)})
+	f.results[api.MethodTasksList] = tl
 	close(f.events)
 	f.events = make(chan api.Notification, 16)
 	f.mu.Unlock()
-	waitText(t, tm, "reconnecting")
-	// It subscribes again and re-reads the state.
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		f.mu.Lock()
-		subs := f.subs
-		f.mu.Unlock()
-		if subs >= 2 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("never subscribed again")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	waitCall(t, f, api.MethodTasksList, 2)
+	// One wait for both frames: a stalled test can read the banner frame and
+	// the re-read frame in one go, and waitText drops what it has read.
+	teatest.WaitFor(t, tm.Output(), func(b []byte) bool {
+		i := bytes.Index(b, []byte("reconnecting"))
+		return i >= 0 && bytes.Contains(b[i:], []byte("added-while-away"))
+	}, teatest.WithDuration(waitLimit), teatest.WithCheckInterval(10*time.Millisecond))
 	view := finalView(t, tm)
 	if strings.Contains(view, "reconnecting") {
 		t.Errorf("banner stays after reconnect:\n%s", view)
+	}
+	f.mu.Lock()
+	subs := f.subs
+	f.mu.Unlock()
+	if subs != 2 {
+		t.Errorf("subscribed %d times, want 2", subs)
 	}
 	if !reflect.DeepEqual(len(f.callsOf(api.MethodRunsList)), 2) {
 		t.Errorf("runs not re-read")

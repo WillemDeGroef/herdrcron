@@ -109,3 +109,24 @@ func TestSnapshotTasksSortsEntriesWithTheirVersions(t *testing.T) {
 		}
 	}
 }
+
+// SnapshotTask loads one task as LoadTask does and versions it as Version
+// does: the daemon compares it with the versions it stores after its own
+// writes, so the two must agree for valid and invalid tasks alike.
+func TestSnapshotTaskMatchesLoadTaskAndVersion(t *testing.T) {
+	f := newFixture(t)
+	f.prompt("peppol-sh-deps.md")
+	f.task("peppol-sh-deps.yaml", validTask)
+	f.task("broken.yaml", "id: broken\nenabeld: true\n")
+	for _, id := range []string{"peppol-sh-deps", "broken"} {
+		got, v := config.SnapshotTask(f.dir, id, f.cfg)
+		want := config.LoadTask(f.dir, id, f.cfg)
+		if !reflect.DeepEqual(got.Task, want.Task) || got.File != want.File || (got.Err == nil) != (want.Err == nil) {
+			t.Errorf("%s: snapshot = %+v, load = %+v", id, got, want)
+		}
+		pf := filepath.Join(f.dir, "prompts", id+".md")
+		if wantV, err := config.Version(want.File, pf); err != nil || v != wantV {
+			t.Errorf("%s: snapshot version %q, Version %q (%v)", id, v, wantV, err)
+		}
+	}
+}

@@ -216,13 +216,29 @@ func snapshotTask(configDir, id, path string, cfg Config) pinnedTask {
 		e.Err = fmt.Errorf("read task file: %w", err)
 		return pinnedTask{entry: e}
 	}
+	// Read the prompt before validating, which looks at it again: the hash
+	// is then never newer than what the entry was validated against. A
+	// write that lands in between leaves the files at another version, so
+	// its watcher event reloads instead of matching the stored version.
+	promptPath := versionPromptPath(TaskEntry{ID: id, Err: errNotValidated}, data, configDir)
+	prompt, perr := os.ReadFile(promptPath)
 	e.Task, e.Err = loadTaskBytes(data, id, configDir, cfg)
-	promptPath := versionPromptPath(e, data, configDir)
-	prompt, err := os.ReadFile(promptPath)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if perr != nil && !errors.Is(perr, fs.ErrNotExist) {
 		return pinnedTask{entry: e}
 	}
 	return pinnedTask{entry: e, version: hashVersion(data, prompt)}
+}
+
+// errNotValidated marks an entry whose task file has not been validated
+// yet, so versionPromptPath takes the prompt file from a lenient parse.
+var errNotValidated = errors.New("not validated yet")
+
+// SnapshotTask is LoadTask plus the version of the bytes it validated:
+// the version is never newer than the entry, so a write racing the read
+// shows as a change on the next look.
+func SnapshotTask(configDir, id string, cfg Config) (TaskEntry, string) {
+	p := snapshotTask(configDir, id, filepath.Join(configDir, "tasks", id+".yaml"), cfg)
+	return p.entry, p.version
 }
 
 // versionPromptPath is the prompt file Version would hash for e, decided

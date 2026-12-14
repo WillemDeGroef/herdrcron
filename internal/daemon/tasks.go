@@ -622,8 +622,7 @@ func (d *daemon) reloadOneLocked(ctx context.Context, id string) {
 		d.publishDeleted(id)
 		return
 	}
-	e := config.LoadTask(d.configDir, id, d.config())
-	v := d.fileVersion(e)
+	e, v := config.SnapshotTask(d.configDir, id, d.config())
 	if i >= 0 && d.versions[id] == v {
 		return
 	}

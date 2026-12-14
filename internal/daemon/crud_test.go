@@ -1038,14 +1038,13 @@ func TestTasksCreateAndUpdateRefuseAPromptAboveTheArgumentLimit(t *testing.T) {
 	// A hand edit made the prompt too big: an update with a short prompt
 	// fixes it, rather than failing on the file it replaces.
 	write(t, promptPath, big)
+	// The file watcher picks the edit up; under full-suite -race load that
+	// can take seconds, so poll against a wall-clock deadline.
 	var detail api.TaskDetail
-	for i := 0; detail.Summary.Error == ""; i++ {
-		if i > 300 {
-			t.Fatal("hand-edited oversized prompt never made the task invalid")
-		}
-		time.Sleep(10 * time.Millisecond)
+	eventually(t, "the hand-edited oversized prompt to make the task invalid", func() bool {
 		detail = call[api.TaskDetail](t, c, api.MethodTasksGet, api.TaskIDParams{ID: def.ID})
-	}
+		return detail.Summary.Error != ""
+	})
 	var updated api.TaskDetail
 	if err := c.Call(context.Background(), api.MethodTasksUpdate,
 		api.TaskWriteParams{ID: def.ID, Version: detail.Version, Task: def, Prompt: "short"}, &updated); err != nil {

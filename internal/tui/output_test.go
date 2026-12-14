@@ -139,10 +139,11 @@ func TestLiveOutputEscStopsPolling(t *testing.T) {
 	waitCall(t, f, api.MethodRunsOutput, 2)
 	tm.Send(key("esc"))
 	waitText(t, tm, "space on/off")
-	time.Sleep(3 * outputPollEvery)
+	// The screen reads one at a time, so at most one read that started
+	// before esc can still land, however late it is scheduled.
 	n := len(f.callsOf(api.MethodRunsOutput))
 	time.Sleep(10 * outputPollEvery)
-	if m := len(f.callsOf(api.MethodRunsOutput)); m != n {
+	if m := len(f.callsOf(api.MethodRunsOutput)); m > n+1 {
 		t.Errorf("still polling after esc: %d calls, then %d", n, m)
 	}
 	finalView(t, tm)
@@ -161,9 +162,15 @@ func TestLiveOutputReopenPollsOnce(t *testing.T) {
 	tm.Send(key("esc"))
 	tm.Send(key("l"))
 	waitCall(t, f, api.MethodRunsOutput, 2)
-	time.Sleep(outputPollEvery * 5 / 2) // two ticks of the open screen
-	if n := len(f.callsOf(api.MethodRunsOutput)); n > 4 {
-		t.Errorf("%d runs.output calls in 2.5 intervals: the closed screen still polls", n)
+	// One screen reads at most once per interval: in elapsed time it makes
+	// at most elapsed/interval+1 calls, and two screens about twice that.
+	// The elapsed time is measured, not assumed: a loaded machine oversleeps.
+	begin := time.Now()
+	n0 := len(f.callsOf(api.MethodRunsOutput))
+	time.Sleep(outputPollEvery * 5 / 2)
+	n := len(f.callsOf(api.MethodRunsOutput))
+	if limit := int(time.Since(begin)/outputPollEvery) + 1; n-n0 > limit {
+		t.Errorf("%d runs.output calls in %d intervals: the closed screen still polls", n-n0, limit)
 	}
 	finalView(t, tm)
 }
