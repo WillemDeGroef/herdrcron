@@ -116,7 +116,8 @@ type Options struct {
 	// status changes to blocked, with the last lines of its pane, or ""
 	// when they cannot be read: the notification never waits on a failed
 	// read. A run recovered as blocked does not change, so it is not
-	// called again. It must not block: it runs inside a poll.
+	// called again. It runs inside a poll with no runner lock held and
+	// must not block.
 	OnBlocked func(run store.Run, pane string)
 	// OnTargetChange, if set, is called when a target's reachability
 	// changes (unknown, reachable, unreachable), with no runner lock held.
@@ -1094,7 +1095,6 @@ func (r *Runner) pollTarget(ctx context.Context, name string) {
 		ts.mu.Lock()
 		ts.serverUntil = time.Time{}
 		ts.mu.Unlock()
-		ctx = context.WithoutCancel(ctx)
 		for _, a := range runs {
 			r.pollRun(a, func() { r.finish(ctx, ts, a, store.StatusLost, "herdr server not running") })
 		}
@@ -1111,8 +1111,6 @@ func (r *Runner) pollTarget(ctx context.Context, name string) {
 		}
 		return
 	}
-	// A run that ends must be stored even when the daemon stops mid-poll.
-	ctx = context.WithoutCancel(ctx)
 	byID := make(map[string]herdr.PaneInfo, len(panes))
 	for _, p := range panes {
 		byID[p.PaneID] = p
@@ -1258,7 +1256,7 @@ func (r *Runner) track(ctx context.Context, ts *targetState, a *activeRun, p her
 		r.mu.Lock()
 		a.run.Status = status
 		r.mu.Unlock()
-		if err := r.store.UpdateRun(ctx, a.run); err != nil {
+		if err := r.store.UpdateRun(context.WithoutCancel(ctx), a.run); err != nil {
 			a.log.Error("cannot store run status", "err", err)
 		} else {
 			r.changed(a.run)
@@ -1362,6 +1360,9 @@ func (r *Runner) shellAtPrompt(ctx context.Context, ts *targetState, a *activeRu
 // finish runs step 9: it stores the output tail and the end of the run,
 // closes the tab for on_done: close_tab, and deletes the run files (prompt and done marker).
 func (r *Runner) finish(ctx context.Context, ts *targetState, a *activeRun, status, reason string) {
+	// A run that ends must be stored and cleaned up even when the daemon
+	// stops mid-poll.
+	ctx = context.WithoutCancel(ctx)
 	if status != store.StatusLost {
 		tail, err := ts.herdr.PaneRead(ctx, a.run.HerdrPane, tailLines)
 		if err != nil {

@@ -278,3 +278,50 @@ func TestBlockedMessageCutsASingleOverlongLineFromItsStart(t *testing.T) {
 		t.Errorf("excerpt = %q, want … then the end of the line", excerpt)
 	}
 }
+
+// When only a few bytes remain in the cap, a single overlong line still
+// keeps its end (not its start), and multi-byte borders never yield a bare
+// ellipsis with no text from the line.
+func TestBlockedMessageTinyBudgetKeepsValidContent(t *testing.T) {
+	// Make a header whose length leaves 3 bytes for the excerpt (<= len("…")).
+	base := store.Run{ID: "01JRUN", TaskID: "", Target: "local", Status: store.StatusBlocked}
+	pad := 1000 - len(notify.RunMessage(base)) - len("\n\n") - 3
+	r := base
+	r.TaskID = strings.Repeat("a", pad)
+
+	// Single overlong line: must keep its end ("xyz"), not its start ("abc").
+	got := notify.BlockedMessage(r, "abcdefxyz")
+	if len(got) > 1000 || !utf8.ValidString(got) {
+		t.Fatalf("message is %d bytes (valid UTF-8 %v)", len(got), utf8.ValidString(got))
+	}
+	want := notify.RunMessage(r) + "\n\nxyz"
+	if got != want {
+		t.Errorf("BlockedMessage (3-byte tail budget) = %q, want %q", got, want)
+	}
+
+	// 4-byte budget on a line ending in a 3-byte rune: must keep "6│", not bare "…".
+	r4 := base
+	r4.TaskID = strings.Repeat("a", pad-1)
+	got4 := notify.BlockedMessage(r4, "123456│")
+	if want4 := notify.RunMessage(r4) + "\n\n6│"; got4 != want4 {
+		t.Errorf("BlockedMessage (4-byte tail budget) = %q, want %q", got4, want4)
+	}
+
+	// 4-byte remaining budget for the line above the question, starting with
+	// a 3-byte border "│": must not emit a bare "…" line.
+	rHead := store.Run{ID: "01JRUN", TaskID: "deps", Target: "local", Status: store.StatusBlocked}
+	avail := 1000 - len(notify.RunMessage(rHead)) - len("\n\n")
+	// Leave exactly 4 bytes plus "\n" above the bottom line.
+	bottom := strings.Repeat("z", avail-5)
+	gotHead := notify.BlockedMessage(rHead, "│ rm -rf build │\n"+bottom)
+	if len(gotHead) > 1000 || !utf8.ValidString(gotHead) {
+		t.Fatalf("message is %d bytes (valid UTF-8 %v)", len(gotHead), utf8.ValidString(gotHead))
+	}
+	excerpt := strings.TrimPrefix(gotHead, notify.RunMessage(rHead)+"\n\n")
+	if strings.HasPrefix(excerpt, "…\n") {
+		t.Errorf("excerpt = %q, must not emit a bare ellipsis line", excerpt)
+	}
+	if wantHead := "│ \n" + bottom; excerpt != wantHead {
+		t.Errorf("excerpt = %q, want %q", excerpt, wantHead)
+	}
+}

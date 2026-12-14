@@ -1,6 +1,7 @@
 package runner_test
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -163,5 +164,50 @@ func TestBlockedNotificationIsSentWhenThePaneCannotBeRead(t *testing.T) {
 	}
 	if !strings.Contains(string(e.log.Bytes()), "cannot read the blocked pane") {
 		t.Errorf("log = %s, want a warning about the pane read", e.log.Bytes())
+	}
+}
+
+// Stopping the daemon (cancelling the poll context) cancels an in-flight
+// blocked pane read at once instead of waiting for blockedReadTimeout, logs
+// no warning, and still sends the plain blocked notification.
+func TestBlockedReadCancelsQuietlyWhenPollContextIsCancelled(t *testing.T) {
+	e := newEnv(t)
+	e.herdr.output = permissionDialog
+	e.herdr.script(working, blocked)
+	run := e.start(deps())
+	e.poll(run.ID)
+
+	entered, release := e.herdr.holdRead()
+	t.Cleanup(func() { close(release) })
+
+	pollCtx, cancel := context.WithCancel(e.ctx)
+	done := make(chan struct{})
+	go func() {
+		e.runner.PollTarget(pollCtx, "local")
+		close(done)
+	}()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("pane read did not start")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("PollTarget did not cancel the blocked pane read")
+	}
+	if got := e.get(run.ID).Status; got != "blocked" {
+		t.Errorf("status = %q, want blocked", got)
+	}
+	notes := e.notifications()
+	if len(notes) != 1 || notes[0].event != "blocked" {
+		t.Fatalf("notifications = %q, want one blocked", notes)
+	}
+	if want := "herdrcron: deps blocked (target local, run " + run.ID + ")"; notes[0].message != want {
+		t.Errorf("message = %q, want %q", notes[0].message, want)
+	}
+	if strings.Contains(string(e.log.Bytes()), "cannot read the blocked pane") {
+		t.Errorf("log = %s, want no warning when cancelled", e.log.Bytes())
 	}
 }

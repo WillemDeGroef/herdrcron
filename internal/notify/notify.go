@@ -208,10 +208,10 @@ func fitHead(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	if n <= len("…") {
-		return headBytes(s, n)
+	if p := headBytes(s, n-len("…")); p != "" {
+		return p + "…"
 	}
-	return headBytes(s, n-len("…")) + "…"
+	return headBytes(s, n)
 }
 
 // fitTail returns s in at most n bytes, cutting from the start. A cut keeps
@@ -223,10 +223,10 @@ func fitTail(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	if n <= len("…") {
-		return headBytes(s, n)
+	if t := tailBytes(s, n-len("…")); t != "" {
+		return "…" + t
 	}
-	return "…" + tailBytes(s, n-len("…"))
+	return tailBytes(s, n)
 }
 
 // headBytes returns the start of s in at most n bytes, cut at a rune start.
