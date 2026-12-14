@@ -102,7 +102,7 @@ Each run opens a tab labelled `hc-<task>-<HHMM>` in a workspace labelled `hc-<re
 
 For Claude Code use `signal`. herdrcron adds one line to the end of the prompt: "When you are completely finished, run `touch ~/.cache/herdrcron/runs/<run-id>.done`." Each poll checks for that file on the target (over the same SSH connection for a remote target). Once it is there the run ends `done`, and `on_done` applies. An idle agent that has not created it, for example one that waits on a background subagent, keeps the run `running`. The agent exiting also ends the run `done`, as with `exit`, and the timeout still applies. The file is deleted with the prompt file when the run ends. The agent must be allowed to run `touch` without asking: with `--permission-mode acceptEdits`, add for example `--allowedTools "Bash(touch:*)"` to `args`, or the run turns `blocked` on the permission prompt.
 
-`on_blocked` decides what happens when the agent waits for a person, for example a permission prompt or a question. When the run becomes `blocked`, herdrcron sends a `blocked` notification (see `notify` above). With `notify` (the default) the run stays blocked until someone answers or the timeout ends it. With `stop` the run is stopped at once. Add `blocked_grace: 15m` to `on_blocked: stop` to give a person 15 minutes to answer first: the run is stopped only once it has been blocked for 15 minutes in a row, with status `stopped` and reason `blocked for 15m (on_blocked: stop)`. The clock starts again whenever the run goes back to work. This suits unattended runs whose background subagents can hit a permission prompt.
+`on_blocked` decides what happens when the agent waits for a person, for example a permission prompt or a question. When the run becomes `blocked`, herdrcron sends a `blocked` notification (see `notify` above). With `notify` (the default) the run stays blocked until someone answers or the timeout ends it. With `stop` the run is stopped at once. Add `blocked_grace: 15m` to `on_blocked: stop` to give a person 15 minutes to answer first: the run is stopped only once it has been blocked for 15 minutes in a row, with status `stopped` and reason `blocked for 15m (on_blocked: stop)`. The clock starts again whenever the run goes back to work. It is stored with the run, so a daemon restart does not give a blocked run a fresh grace: time the daemon was down counts toward it. This suits unattended runs whose background subagents can hit a permission prompt.
 
 ### Pane shell
 
@@ -150,7 +150,7 @@ Upgrading needs no manual step: stop the daemon, replace the binary, start it. T
 Rolling back to an older binary needs one manual step when the newer binary has raised the schema version. An older daemon refuses a newer database and exits (under systemd or launchd it is restarted and fails again):
 
 ```
-herdrcron daemon: init …/herdrcron.db: database schema version 3 is newer than this herdrcron (2)
+herdrcron daemon: init …/herdrcron.db: database schema version 4 is newer than this herdrcron (3)
 ```
 
 The message names the database's version and, in brackets, the version the old binary wants. Schema versions so far:
@@ -160,22 +160,23 @@ The message names the database's version and, in brackets, the version the old b
 | 1 | first version | |
 | 2 | #34 (PR #48) | column `runs.herdr_terminal` |
 | 3 | #58 (PR #68) | columns `closing`, `pane_replaced`, `output_tail` on `pending_cleanups` |
+| 4 | #79 | column `runs.blocked_since` (the `blocked_grace` clock survives a daemon restart) |
 
 To roll back:
 
 1. Stop the daemon: `systemctl --user stop herdrcron.service`, on macOS `launchctl bootout gui/$(id -u)/io.github.willemdegroef.herdrcron`, or end a foreground `herdrcron daemon`. Do not edit the database while a daemon has it open.
 2. Copy `herdrcron.db` in the state dir, with `herdrcron.db-wal` and `herdrcron.db-shm` when they exist. Do not delete the `-wal` file: it can hold committed data.
-3. Set the version the old binary wants (2 here), with the `sqlite3` command-line tool. herdrcron has no command for this. The file is `herdrcron.db` in the state dir (`$XDG_STATE_HOME/herdrcron` when that value is an absolute path, otherwise `~/.local/state/herdrcron`):
+3. Set the version the old binary wants (3 here), with the `sqlite3` command-line tool. herdrcron has no command for this. The file is `herdrcron.db` in the state dir (`$XDG_STATE_HOME/herdrcron` when that value is an absolute path, otherwise `~/.local/state/herdrcron`):
 
    ```sh
    state=${XDG_STATE_HOME:-$HOME/.local/state}
    case $state in /*) ;; *) state=$HOME/.local/state ;; esac
-   sqlite3 "$state/herdrcron/herdrcron.db" 'PRAGMA user_version = 2;'
+   sqlite3 "$state/herdrcron/herdrcron.db" 'PRAGMA user_version = 3;'
    ```
 
 4. Install the old binary and start the daemon (`herdrcron install-service` from the old binary, or `herdrcron daemon`).
 
-Nothing else has to change. Every schema change so far only added tables and columns, and an older binary leaves what it does not know alone: the columns above, and the tables `global_pause`, `queued_fires`, `pending_cleanups` and `lost_creates`, which arrived without a new schema version. Config and task files have not changed format since #15 (PR #32), except for `done_when` (#71) and `blocked_grace` (#74): a task file with `done_when: exit`, `done_when: signal` (#73) or a non-zero `blocked_grace` is `invalid` for an older binary, which rejects unknown keys (before #71 and #74) or unknown values (`signal` before #73). Remove the line, or set `done_when` back to `idle` and clear `blocked_grace` in the TUI before you roll back. The defaults (`idle` and empty/zero) are never written to the file. To upgrade again, just start the newer binary: it sees the columns are already there and keeps the data.
+Nothing else has to change. Every schema change so far only added tables and columns, and an older binary leaves what it does not know alone: the columns above, and the tables `global_pause`, `queued_fires`, `pending_cleanups` and `lost_creates`, which arrived without a new schema version. Config and task files have not changed format since #15 (PR #32), except for `done_when` (#71) and `blocked_grace` (#74): a task file with `done_when: exit`, `done_when: signal` (#73) or a non-zero `blocked_grace` is `invalid` for an older binary, which rejects unknown keys (before #71 and #74) or unknown values (`signal` before #73). Remove the line, or set `done_when` back to `idle` and clear `blocked_grace` in the TUI before you roll back. The defaults (`idle` and empty/zero) are never written to the file. To upgrade again, just start the newer binary: it sees the columns are already there and keeps the data. A binary older than schema version 4 neither sets nor clears `runs.blocked_since`, and restarts the `blocked_grace` clock of a blocked run at each daemon restart. A run still open across a rollback and the upgrade after it may carry a stale time: if it was blocked, answered and blocked again under the older binary, the newer one counts its grace from the first block and can stop it early.
 
 While an older binary runs, it lacks what the newer one did with that data:
 
