@@ -47,7 +47,7 @@ var ErrNotFound = errors.New("not found")
 
 // schemaVersion is stored in PRAGMA user_version so later versions can
 // migrate the schema.
-const schemaVersion = 3
+const schemaVersion = 4
 
 // schema creates the tables if they are missing.
 const schema = `
@@ -65,7 +65,8 @@ CREATE TABLE IF NOT EXISTS runs (
 	herdr_pane      TEXT,
 	herdr_terminal  TEXT,
 	exit_reason     TEXT,
-	output_tail     TEXT
+	output_tail     TEXT,
+	blocked_since   TIMESTAMP -- since schema version 4
 );
 CREATE INDEX IF NOT EXISTS runs_task_started ON runs (task_id, started_at);
 CREATE TABLE IF NOT EXISTS task_state (
@@ -122,6 +123,10 @@ type Run struct {
 	HerdrTerminal string
 	ExitReason    string // Short human text, for example "timeout after 2h".
 	OutputTail    string // Last lines of pane output at the end of the run.
+	// BlockedSince is when the run entered blocked, for its blocked_grace
+	// clock; zero when it is not blocked. Stored so a restarted daemon
+	// keeps the clock. Zero for runs stored before schema version 4.
+	BlockedSince time.Time
 }
 
 // Open opens the database at path, creating the file and tables if missing.
@@ -181,6 +186,12 @@ func migrate(db *sql.DB) error {
 			}
 		}
 	}
+	// Version 4 added runs.blocked_since, in the same way.
+	if version < 4 {
+		if err := addColumn(db, "runs", "blocked_since", "TIMESTAMP"); err != nil {
+			return err
+		}
+	}
 	_, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion))
 	return err
 }
@@ -208,7 +219,7 @@ func NewRunID(t time.Time) string {
 
 const runColumns = `id, task_id, target, trigger, scheduled_at, started_at,
 	ended_at, status, herdr_workspace, herdr_tab, herdr_pane, herdr_terminal,
-	exit_reason, output_tail`
+	exit_reason, output_tail, blocked_since`
 
 // execer is the part of *sql.DB and *sql.Tx that writes need.
 type execer interface {
@@ -225,10 +236,11 @@ func insertRun(ctx context.Context, db execer, r Run) error {
 		return errors.New("insert run: empty id")
 	}
 	_, err := db.ExecContext(ctx,
-		`INSERT INTO runs (`+runColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO runs (`+runColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, r.TaskID, r.Target, r.Trigger, timeValue(r.ScheduledAt),
 		timeValue(r.StartedAt), timeValue(r.EndedAt), r.Status,
-		r.HerdrWorkspace, r.HerdrTab, r.HerdrPane, r.HerdrTerminal, r.ExitReason, r.OutputTail)
+		r.HerdrWorkspace, r.HerdrTab, r.HerdrPane, r.HerdrTerminal, r.ExitReason, r.OutputTail,
+		timeValue(r.BlockedSince))
 	if err != nil {
 		return fmt.Errorf("insert run %s: %w", r.ID, err)
 	}
@@ -259,13 +271,14 @@ func scanRun(sc scanner) (Run, error) {
 	var (
 		r                         Run
 		scheduled, started, ended sql.NullString
+		blockedSince              sql.NullString
 		workspace, tab, pane      sql.NullString
 		terminal                  sql.NullString
 		exitReason, outputTail    sql.NullString
 	)
 	err := sc.Scan(&r.ID, &r.TaskID, &r.Target, &r.Trigger, &scheduled,
 		&started, &ended, &r.Status, &workspace, &tab, &pane, &terminal,
-		&exitReason, &outputTail)
+		&exitReason, &outputTail, &blockedSince)
 	if err != nil {
 		return Run{}, err
 	}
@@ -279,6 +292,9 @@ func scanRun(sc scanner) (Run, error) {
 		return Run{}, err
 	}
 	if r.EndedAt, err = parseTime(ended); err != nil {
+		return Run{}, err
+	}
+	if r.BlockedSince, err = parseTime(blockedSince); err != nil {
 		return Run{}, err
 	}
 	return r, nil
@@ -321,11 +337,13 @@ func (s *Store) UpdateRun(ctx context.Context, r Run) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE runs SET
 		target = ?, trigger = ?, scheduled_at = ?, started_at = ?,
 		ended_at = ?, status = ?, herdr_workspace = ?, herdr_tab = ?,
-		herdr_pane = ?, herdr_terminal = ?, exit_reason = ?, output_tail = ?
+		herdr_pane = ?, herdr_terminal = ?, exit_reason = ?, output_tail = ?,
+		blocked_since = ?
 		WHERE id = ?`,
 		r.Target, r.Trigger, timeValue(r.ScheduledAt), timeValue(r.StartedAt),
 		timeValue(r.EndedAt), r.Status, r.HerdrWorkspace, r.HerdrTab,
-		r.HerdrPane, r.HerdrTerminal, r.ExitReason, r.OutputTail, r.ID)
+		r.HerdrPane, r.HerdrTerminal, r.ExitReason, r.OutputTail,
+		timeValue(r.BlockedSince), r.ID)
 	if err != nil {
 		return fmt.Errorf("update run %s: %w", r.ID, err)
 	}

@@ -111,6 +111,7 @@ func TestUpdateRun(t *testing.T) {
 	r.EndedAt = r.StartedAt.Add(2 * time.Hour)
 	r.ExitReason = "timeout after 2h"
 	r.HerdrPane = "p9"
+	r.BlockedSince = r.StartedAt.Add(time.Hour)
 	if err := s.UpdateRun(ctx, r); err != nil {
 		t.Fatalf("UpdateRun: %v", err)
 	}
@@ -434,14 +435,15 @@ func assertRunEqual(t *testing.T, got, want store.Run) {
 		{"ScheduledAt", got.ScheduledAt, want.ScheduledAt},
 		{"StartedAt", got.StartedAt, want.StartedAt},
 		{"EndedAt", got.EndedAt, want.EndedAt},
+		{"BlockedSince", got.BlockedSince, want.BlockedSince},
 	}
 	for _, tc := range times {
 		if !tc.got.Equal(tc.want) {
 			t.Errorf("%s = %v, want %v", tc.name, tc.got, tc.want)
 		}
 	}
-	got.ScheduledAt, got.StartedAt, got.EndedAt = time.Time{}, time.Time{}, time.Time{}
-	want.ScheduledAt, want.StartedAt, want.EndedAt = time.Time{}, time.Time{}, time.Time{}
+	got.ScheduledAt, got.StartedAt, got.EndedAt, got.BlockedSince = time.Time{}, time.Time{}, time.Time{}, time.Time{}
+	want.ScheduledAt, want.StartedAt, want.EndedAt, want.BlockedSince = time.Time{}, time.Time{}, time.Time{}, time.Time{}
 	if got != want {
 		t.Errorf("run = %+v, want %+v", got, want)
 	}
@@ -751,8 +753,8 @@ PRAGMA user_version = 0;`)
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 3 {
-		t.Errorf("user_version = %d, want 3", version)
+	if version != 4 {
+		t.Errorf("user_version = %d, want 4", version)
 	}
 }
 
@@ -1110,9 +1112,9 @@ PRAGMA user_version = 2;`)
 	}
 }
 
-// Opening a database that is already at schema version 3 changes nothing:
-// the progress columns stay, and a second open does too.
-func TestOpenAtSchemaVersion3IsIdempotent(t *testing.T) {
+// Opening a database that is already at the current schema version changes
+// nothing: the progress columns stay, and a second open does too.
+func TestOpenAtCurrentSchemaVersionIsIdempotent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.db")
 	s, err := store.Open(path)
 	if err != nil {
@@ -1160,8 +1162,8 @@ func TestOpenAtSchemaVersion3IsIdempotent(t *testing.T) {
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 3 {
-		t.Errorf("user_version = %d, want 3", version)
+	if version != 4 {
+		t.Errorf("user_version = %d, want 4", version)
 	}
 }
 
@@ -1170,7 +1172,7 @@ func TestOpenAtSchemaVersion3IsIdempotent(t *testing.T) {
 // are still there, so the upgrade that follows must skip them and keep the
 // data.
 func TestOpenAfterLoweredUserVersionKeepsColumnsAndData(t *testing.T) {
-	for _, version := range []int{1, 2} {
+	for _, version := range []int{1, 2, 3} {
 		t.Run(fmt.Sprintf("user_version=%d", version), func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "state.db")
 			s, err := store.Open(path)
@@ -1182,6 +1184,7 @@ func TestOpenAfterLoweredUserVersionKeepsColumnsAndData(t *testing.T) {
 			run.EndedAt = run.StartedAt.Add(time.Minute)
 			run.Status = store.StatusStopped
 			run.HerdrTerminal = "term-1"
+			run.BlockedSince = run.StartedAt.Add(30 * time.Second)
 			if err := s.InsertRun(ctx, run); err != nil {
 				t.Fatal(err)
 			}
@@ -1216,9 +1219,69 @@ func TestOpenAfterLoweredUserVersionKeepsColumnsAndData(t *testing.T) {
 				t.Fatalf("ListPendingCleanups = %+v, %v; want the stored progress", list, err)
 			}
 			got, err := s.GetRun(ctx, run.ID)
-			if err != nil || got.HerdrTerminal != "term-1" {
-				t.Fatalf("GetRun = %+v, %v; want herdr_terminal kept", got, err)
+			if err != nil || got.HerdrTerminal != "term-1" || !got.BlockedSince.Equal(run.BlockedSince) {
+				t.Fatalf("GetRun = %+v, %v; want herdr_terminal and blocked_since kept", got, err)
 			}
 		})
+	}
+}
+
+// Schema version 4 added runs.blocked_since. A version 3 database gets the
+// column, its runs read with no blocked time, and the time can be stored.
+// A daemon that died after the ALTER and before the version write left
+// version 3 with the column; the second open must cope.
+func TestOpenUpgradesSchemaVersion3(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	s, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	run := newRun("a", time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC))
+	run.Status = store.StatusBlocked
+	if err := s.InsertRun(ctx, run); err != nil {
+		t.Fatalf("InsertRun: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("ALTER TABLE runs DROP COLUMN blocked_since; PRAGMA user_version = 3;"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	since := run.StartedAt.Add(10 * time.Minute)
+	for i := range 2 {
+		s, err := store.Open(path)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		got, err := s.GetRun(ctx, run.ID)
+		if err != nil {
+			t.Fatalf("GetRun: %v", err)
+		}
+		want := time.Time{} // the upgraded run has no blocked time
+		if i == 1 {
+			want = since // stored by the first round
+		}
+		if !got.BlockedSince.Equal(want) {
+			t.Fatalf("round %d: BlockedSince = %v, want %v", i, got.BlockedSince, want)
+		}
+		got.BlockedSince = since
+		if err := s.UpdateRun(ctx, got); err != nil {
+			t.Fatalf("UpdateRun: %v", err)
+		}
+		if err := s.SetUserVersionForTest(3); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

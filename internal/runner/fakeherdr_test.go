@@ -93,8 +93,10 @@ type fakeHerdr struct {
 	serverStarts   bool   // starting the server brings it up
 	preflight      string // stderr line of a failing preflight; "" = ok
 	resolvedCwd    string // what the preflight prints; "" = the cwd as given
-	output         string // pane read text
-	failRun        bool   // pane run fails
+	output         string      // pane read text
+	failRead       bool        // pane read fails
+	readHold       *existsHold // pauses pane read until release or ctx ends
+	failRun        bool        // pane run fails
 	// loseRunReply: pane run types the command, then the target drops
 	// before the reply arrives and stays unreachable.
 	loseRunReply bool
@@ -176,6 +178,16 @@ func (f *fakeHerdr) holdExists(path string) (entered, release chan struct{}) {
 		f.existsHold = map[string]*existsHold{}
 	}
 	f.existsHold[path] = &existsHold{entered: entered, release: release}
+	return entered, release
+}
+
+// holdRead makes `pane read` wait until the caller closes release (or ctx
+// ends). entered is closed once that wait has begun.
+func (f *fakeHerdr) holdRead() (entered, release chan struct{}) {
+	entered, release = make(chan struct{}), make(chan struct{})
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.readHold = &existsHold{entered: entered, release: release}
 	return entered, release
 }
 
@@ -295,7 +307,7 @@ func ok[T any](v T) ([]byte, error) {
 	return json.Marshal(herdr.Response[T]{ID: "cli", Result: v})
 }
 
-func (f *fakeHerdr) Exec(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+func (f *fakeHerdr) Exec(ctx context.Context, argv []string, _ io.Reader) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, slices.Clone(argv))
@@ -423,8 +435,29 @@ func (f *fakeHerdr) Exec(_ context.Context, argv []string, _ io.Reader) ([]byte,
 		}
 		return nil, nil
 	case "pane read":
+		if hold := f.readHold; hold != nil {
+			release, signal := hold.release, hold.entered
+			hold.entered = nil
+			f.mu.Unlock()
+			if signal != nil {
+				close(signal)
+			}
+			var err error
+			select {
+			case <-release:
+			case <-ctx.Done():
+				err = ctx.Err()
+			}
+			f.mu.Lock()
+			if err != nil {
+				return nil, err
+			}
+		}
 		if p, found := f.panes[argv[3]]; !found || p.closed {
 			return nil, herdrErr(herdr.CodePaneNotFound)
+		}
+		if f.failRead {
+			return nil, errors.New("pane read failed")
 		}
 		return []byte(f.output), nil
 	case "pane process-info":
