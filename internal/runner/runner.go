@@ -33,11 +33,12 @@ const (
 	// tailLines is how many lines of pane output a run keeps.
 	tailLines = 200
 	// blockedReadLines is how many lines of the pane a run that becomes
-	// blocked reads for OnBlocked: more than the notification keeps, so
-	// blank rows under a dialog do not crowd it out. blockedReadTimeout
+	// blocked reads for OnBlocked: far more than the notification keeps,
+	// so the blank rows of a tall screen under a dialog do not crowd it
+	// out. blockedReadTimeout
 	// bounds that read: the poll's context has no deadline, and an ssh
 	// over a dead ControlMaster can hang.
-	blockedReadLines   = 40
+	blockedReadLines   = 100
 	blockedReadTimeout = 5 * time.Second
 	// donePolls is how many polls in a row must show idle or done.
 	donePolls = 2
@@ -1262,7 +1263,7 @@ func (r *Runner) track(ctx context.Context, ts *targetState, a *activeRun, p her
 		} else {
 			r.changed(a.run)
 			if status == store.StatusBlocked {
-				r.blocked(ctx, ts, a)
+				r.notifyBlocked(ctx, ts, a)
 			}
 		}
 	}
@@ -1296,11 +1297,13 @@ func (r *Runner) track(ctx context.Context, ts *targetState, a *activeRun, p her
 	}
 }
 
-// blocked calls OnBlocked for a run that just became blocked, with the
-// last lines of its pane so the notification shows what is being asked.
-// A read that fails or does not answer in blockedReadTimeout gives no
-// lines; the call is made anyway.
-func (r *Runner) blocked(ctx context.Context, ts *targetState, a *activeRun) {
+// notifyBlocked calls OnBlocked for a run that just became blocked, with
+// the last lines of its pane so the notification shows what is being
+// asked. A read that fails or does not answer in blockedReadTimeout gives
+// no lines; the call is made anyway. It runs with the run lock held, like
+// finish's read: once per change to blocked, and the timeout bounds how
+// long a Stop of this run or the target's next run waits for it.
+func (r *Runner) notifyBlocked(ctx context.Context, ts *targetState, a *activeRun) {
 	if r.onBlocked == nil {
 		return
 	}
@@ -1308,7 +1311,10 @@ func (r *Runner) blocked(ctx context.Context, ts *targetState, a *activeRun) {
 	defer cancel()
 	pane, err := ts.herdr.PaneRead(readCtx, a.run.HerdrPane, blockedReadLines)
 	if err != nil {
-		a.log.Warn("cannot read the blocked pane", "err", err)
+		// Quiet when the daemon is stopping, as in markerPresent.
+		if !errors.Is(err, context.Canceled) && !errors.Is(readCtx.Err(), context.Canceled) {
+			a.log.Warn("cannot read the blocked pane", "err", err)
+		}
 		pane = ""
 	}
 	r.onBlocked(a.run, pane)

@@ -71,7 +71,8 @@ func (e *env) recordBlocked(run store.Run, pane string) {
 	e.mu.Unlock()
 }
 
-// recordNotify is like daemon.runChanged notifications: end statuses that notify.on would fire for.
+// recordNotify is like daemon.runChanged notifications: end statuses
+// that notify.on would fire for.
 func (e *env) recordNotify(run store.Run) {
 	var event string
 	switch run.Status {

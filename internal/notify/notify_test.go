@@ -171,14 +171,30 @@ func TestBlockedMessageShowsTheLastLinesOfThePane(t *testing.T) {
 	want := "herdrcron: deps blocked (target local, run 01JRUN)\n\n" +
 		"old output\n" +
 		"╭──────────────────────────────╮\n" +
-		"│ Bash command                 │\n" +
-		"│   rm -rf build               │\n" +
-		"│ Do you want to proceed?      │\n" +
-		"│ ❯ 1. Yes                     │\n" +
-		"│   2. No                      │\n" +
+		"│ Bash command │\n" +
+		"│ rm -rf build │\n" +
+		"│ Do you want to proceed? │\n" +
+		"│ ❯ 1. Yes │\n" +
+		"│ 2. No │\n" +
 		"╰──────────────────────────────╯"
 	if got := notify.BlockedMessage(r, pane); got != want {
 		t.Errorf("BlockedMessage =\n%s\nwant\n%s", got, want)
+	}
+}
+
+// A dialog in a wide terminal pads every row with spaces; the command row
+// must still fit.
+func TestBlockedMessageKeepsTheCommandOfAWideDialog(t *testing.T) {
+	r := store.Run{ID: "01JRUN", TaskID: "deps", Target: "local", Status: store.StatusBlocked}
+	row := func(s string) string { return "│ " + s + strings.Repeat(" ", 200-len(s)) + "│\n" }
+	pane := "╭" + strings.Repeat("─", 200) + "╮\n" + row("Bash command") + row("  rm -rf build") +
+		row("Do you want to proceed?") + row("❯ 1. Yes") + row("  2. No") + "╰" + strings.Repeat("─", 200) + "╯\n"
+	got := notify.BlockedMessage(r, pane)
+	if !strings.Contains(got, "rm -rf build") {
+		t.Errorf("BlockedMessage = %q, want the command row", got)
+	}
+	if len(got) > 1000 {
+		t.Errorf("message is %d bytes, want at most 1000", len(got))
 	}
 }
 
@@ -204,15 +220,15 @@ func TestBlockedMessageKeepsAtMostTheLast20Lines(t *testing.T) {
 	}
 }
 
-func TestBlockedMessageCapsThePaneTextAt1000Bytes(t *testing.T) {
+func TestBlockedMessageCapsTheMessageAt1000Bytes(t *testing.T) {
 	r := store.Run{ID: "01JRUN", TaskID: "deps", Target: "local", Status: store.StatusBlocked}
 	long := strings.Repeat("é", 400) // 800 bytes
 	pane := long + "\n" + long + "\nDo you want to proceed?\n"
 	got := notify.BlockedMessage(r, pane)
-	excerpt := strings.TrimPrefix(got, "herdrcron: deps blocked (target local, run 01JRUN)\n\n")
-	if len(excerpt) > 1000 {
-		t.Errorf("excerpt is %d bytes, want at most 1000", len(excerpt))
+	if len(got) > 1000 {
+		t.Errorf("message is %d bytes, want at most 1000", len(got))
 	}
+	excerpt := strings.TrimPrefix(got, "herdrcron: deps blocked (target local, run 01JRUN)\n\n")
 	if !utf8.ValidString(excerpt) {
 		t.Errorf("excerpt is not valid UTF-8: %q", excerpt)
 	}
@@ -225,10 +241,10 @@ func TestBlockedMessageCutsASingleOverlongLineFromItsStart(t *testing.T) {
 	r := store.Run{ID: "01JRUN", TaskID: "deps", Target: "local", Status: store.StatusBlocked}
 	line := strings.Repeat("é", 600) + "the end" // 1207 bytes
 	got := notify.BlockedMessage(r, line)
-	excerpt := strings.TrimPrefix(got, "herdrcron: deps blocked (target local, run 01JRUN)\n\n")
-	if len(excerpt) > 1000 || !utf8.ValidString(excerpt) {
-		t.Errorf("excerpt is %d bytes (valid UTF-8 %v), want at most 1000 valid", len(excerpt), utf8.ValidString(excerpt))
+	if len(got) > 1000 || !utf8.ValidString(got) {
+		t.Errorf("message is %d bytes (valid UTF-8 %v), want at most 1000 valid", len(got), utf8.ValidString(got))
 	}
+	excerpt := strings.TrimPrefix(got, "herdrcron: deps blocked (target local, run 01JRUN)\n\n")
 	if !strings.HasPrefix(excerpt, "…") || !strings.HasSuffix(excerpt, "the end") {
 		t.Errorf("excerpt = %q, want … then the end of the line", excerpt)
 	}

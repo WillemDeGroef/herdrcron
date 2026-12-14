@@ -31,7 +31,7 @@ func TestBlockedNotificationShowsThePermissionDialog(t *testing.T) {
 		return strings.Contains(calls, "<END>")
 	})
 	want := "herdrcron: job blocked (target local, run " + run.ID + ")\n\n" +
-		"│ Bash command        │\n│   rm -rf build      │\n│ Do you want to proceed? │<END>"
+		"│ Bash command │\n│ rm -rf build │\n│ Do you want to proceed? │<END>"
 	if calls != want {
 		t.Errorf("notify calls = %q, want %q", calls, want)
 	}

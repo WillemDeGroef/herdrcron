@@ -126,37 +126,43 @@ func RunMessage(r store.Run) string {
 	return fmt.Sprintf("herdrcron: %s %s (target %s, run %s)", r.TaskID, what, r.Target, r.ID)
 }
 
-// PaneLines and PaneBytes cap the pane text in a blocked notification: a
-// permission dialog or a question fits, and the message stays within the
-// limits of common notifiers (Pushover allows 1024 characters).
+// paneLines and messageBytes cap a blocked notification: a permission
+// dialog or a question fits, and the whole message stays within the limits
+// of common notifiers (Pushover allows 1024 characters; a byte is never
+// more than a character).
 const (
-	PaneLines = 20
-	PaneBytes = 1000
+	paneLines    = 20
+	messageBytes = 1000
 )
 
 // BlockedMessage is RunMessage for a blocked run, followed by a blank line
 // and the last lines of the agent's pane, so the notification shows what
-// is being asked. Trailing spaces and blank lines are trimmed, and the
-// text is capped at PaneLines lines and PaneBytes bytes, keeping the
-// bottom of the pane. With no pane text it is RunMessage.
+// is being asked. Runs of spaces are squeezed (a dialog in a wide terminal
+// pads its rows), trailing blank lines are trimmed, and the pane text is
+// capped at paneLines lines and the whole message at messageBytes bytes,
+// keeping the bottom of the pane. With no pane text it is RunMessage.
 func BlockedMessage(r store.Run, pane string) string {
 	msg := RunMessage(r)
-	if excerpt := paneExcerpt(pane); excerpt != "" {
+	if excerpt := paneExcerpt(pane, messageBytes-len(msg)-len("\n\n")); excerpt != "" {
 		msg += "\n\n" + excerpt
 	}
 	return msg
 }
 
-func paneExcerpt(pane string) string {
-	lines := strings.Split(strings.ReplaceAll(pane, "\r\n", "\n"), "\n")
+// paneExcerpt is the bottom of pane in at most limit bytes: each line's
+// runs of spaces squeezed to one and its ends trimmed, the trailing blank
+// lines dropped, then the last paneLines lines that fit whole, or the end
+// of the last line alone when even that does not fit.
+func paneExcerpt(pane string, limit int) string {
+	lines := strings.Split(pane, "\n")
 	for i, l := range lines {
-		lines[i] = strings.TrimRight(l, " \t\r")
+		lines[i] = strings.Join(strings.Fields(l), " ")
 	}
 	for len(lines) > 0 && lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
 	}
-	if len(lines) > PaneLines {
-		lines = lines[len(lines)-PaneLines:]
+	if len(lines) > paneLines {
+		lines = lines[len(lines)-paneLines:]
 	}
 	// Keep the whole lines from the bottom that fit.
 	size, start := 0, len(lines)
@@ -165,7 +171,7 @@ func paneExcerpt(pane string) string {
 		if start < len(lines) {
 			n++ // the newline after it
 		}
-		if size+n > PaneBytes {
+		if size+n > limit {
 			break
 		}
 		size += n
@@ -173,7 +179,7 @@ func paneExcerpt(pane string) string {
 	}
 	if start == len(lines) && start > 0 {
 		// Not even the last line fits: keep its end.
-		return "…" + tailBytes(lines[start-1], PaneBytes-len("…"))
+		return "…" + tailBytes(lines[start-1], limit-len("…"))
 	}
 	return strings.Join(lines[start:], "\n")
 }

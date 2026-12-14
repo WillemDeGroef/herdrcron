@@ -107,6 +107,10 @@ func TestTimeoutNotifies(t *testing.T) {
 	}
 }
 
+// blockedReadLines is the --lines of the pane read for a blocked
+// notification (the runner's blockedReadLines).
+const blockedReadLines = "100"
+
 const permissionDialog = "● Bash(rm -rf build)\n" +
 	"╭──────────────────────────────╮\n" +
 	"│ Bash command                 │\n" +
@@ -126,12 +130,20 @@ func TestBlockedNotificationShowsTheLastLinesOfThePane(t *testing.T) {
 	if len(notes) != 1 || notes[0].event != "blocked" {
 		t.Fatalf("notifications = %q, want one blocked", notes)
 	}
-	want := "herdrcron: deps blocked (target local, run " + run.ID + ")\n\n" + strings.TrimRight(permissionDialog, "\n")
+	want := "herdrcron: deps blocked (target local, run " + run.ID + ")\n\n" +
+		"● Bash(rm -rf build)\n" +
+		"╭──────────────────────────────╮\n" +
+		"│ Bash command │\n" +
+		"│ rm -rf build │\n" +
+		"│ Do you want to proceed? │\n" +
+		"│ ❯ 1. Yes │\n" +
+		"│ 2. No │\n" +
+		"╰──────────────────────────────╯"
 	if notes[0].message != want {
 		t.Errorf("message =\n%s\nwant\n%s", notes[0].message, want)
 	}
-	if c := e.lastCall("herdr", "pane", "read"); !slices.Equal(c, []string{"herdr", "pane", "read", run.HerdrPane, "--source", "recent-unwrapped", "--lines", "40"}) {
-		t.Errorf("pane read = %q, want the last 40 unwrapped lines", c)
+	if c := e.lastCall("herdr", "pane", "read"); !slices.Equal(c, []string{"herdr", "pane", "read", run.HerdrPane, "--source", "recent-unwrapped", "--lines", blockedReadLines}) {
+		t.Errorf("pane read = %q, want the last 100 unwrapped lines", c)
 	}
 }
 
