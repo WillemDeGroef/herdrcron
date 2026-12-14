@@ -179,6 +179,7 @@ func (r *Runner) launchArrived(ctx context.Context, ts *targetState, run store.R
 // The prompt file is still on the target: the end of the run deletes it.
 func (r *Runner) adopt(ctx context.Context, t config.Task, run store.Run, log *slog.Logger) (store.Run, error) {
 	run.Status, run.ExitReason, run.EndedAt = store.StatusRunning, "", time.Time{}
+	run.BlockedSince = time.Time{}
 	a := &activeRun{run: run, task: t, log: log}
 	// a.mu keeps a poll off the run until its row says running.
 	a.mu.Lock()
