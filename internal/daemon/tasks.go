@@ -208,10 +208,13 @@ func (d *daemon) tasksCreate(ctx context.Context, params json.RawMessage) (any, 
 		}
 		return nil, fmt.Errorf("write task file: %w", err)
 	}
-	e := config.LoadTask(d.configDir, t.ID, d.config())
+	// One snapshot for the entry and its version. A later read of the files
+	// would store this entry under a hand edit's hash, and the watcher
+	// would then skip that edit for good.
+	e, v := config.SnapshotTask(d.configDir, t.ID, d.config())
 	d.insertLocked(e)
 	d.log.Info("task created", logging.KeyTaskID, e.ID)
-	return d.storedLocked(ctx, e)
+	return d.storedLocked(ctx, e, v)
 }
 
 func (d *daemon) tasksUpdate(ctx context.Context, params json.RawMessage) (any, error) {
@@ -278,23 +281,27 @@ func (d *daemon) tasksUpdate(ctx context.Context, params json.RawMessage) (any, 
 	if err := d.noteWrite("task file", p.ID, config.WriteTask(old.File, t, false)); err != nil {
 		return nil, fmt.Errorf("write task file: %w", err)
 	}
-	e := config.LoadTask(d.configDir, p.ID, d.config())
-	d.tasks[i] = e
-	// The task points at its new prompt file now; the old one goes unless
-	// it is still in use. When the old path is unknown, nothing is removed.
+	// The old prompt goes unless it is still in use. When the old path is
+	// unknown, nothing is removed. This reads the task files, so it happens
+	// before the snapshot: the version below is of the files after it.
 	if oldPromptKnown {
 		d.removeUnusedPromptLocked(p.ID, oldPrompt)
 	}
+	// One snapshot for the entry and its version, as on create. Hashing
+	// the files again afterwards would pin this entry under a hand edit.
+	e, v := config.SnapshotTask(d.configDir, p.ID, d.config())
+	d.tasks[i] = e
 	d.log.Info("task updated", logging.KeyTaskID, e.ID)
-	return d.storedLocked(ctx, e)
+	return d.storedLocked(ctx, e, v)
 }
 
 // storedLocked finishes a create or update: version, schedule, event and
-// result. The edit applies to the next run; active runs keep the task they
-// started with.
-func (d *daemon) storedLocked(ctx context.Context, e config.TaskEntry) (api.TaskDetail, error) {
+// result. version is the hash of the bytes e was read from, not a new read
+// of the files. The edit applies to the next run; active runs keep the task
+// they started with.
+func (d *daemon) storedLocked(ctx context.Context, e config.TaskEntry, version string) (api.TaskDetail, error) {
 	logTask(d.log, e)
-	d.setVersionLocked(e.ID, d.fileVersion(e))
+	d.setVersionLocked(e.ID, version)
 	d.rescheduleLocked(ctx)
 	d.publishTaskLocked(ctx, d.find(e.ID))
 	return d.detailLocked(ctx, e)
@@ -622,8 +629,7 @@ func (d *daemon) reloadOneLocked(ctx context.Context, id string) {
 		d.publishDeleted(id)
 		return
 	}
-	e := config.LoadTask(d.configDir, id, d.config())
-	v := d.fileVersion(e)
+	e, v := config.SnapshotTask(d.configDir, id, d.config())
 	if i >= 0 && d.versions[id] == v {
 		return
 	}

@@ -245,7 +245,9 @@ func TestSSHCancelSendsSIGTERMBeforeSIGKILL(t *testing.T) {
 			r.setup(t)
 			s := newGraceSSH(t)
 			dir := t.TempDir()
-			script := writePid + `trap 'echo bye > "$1/cleaned"; exit 0' TERM; pidfile "$1/cmd" $$; while :; do sleep 0.1; done`
+			// d, not $1: a TERM that lands while pidfile runs has the trap see
+			// pidfile's $1.
+			script := writePid + `d=$1; trap 'echo bye > "$d/cleaned"; exit 0' TERM; pidfile "$d/cmd" $$; while :; do sleep 0.1; done`
 			cancel, done := startExec(t, s, []string{"sh", "-c", script, "sh", dir}, nil)
 			cmd := remotePid(t, filepath.Join(dir, "cmd"))
 

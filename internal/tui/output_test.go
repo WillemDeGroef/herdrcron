@@ -139,10 +139,11 @@ func TestLiveOutputEscStopsPolling(t *testing.T) {
 	waitCall(t, f, api.MethodRunsOutput, 2)
 	tm.Send(key("esc"))
 	waitText(t, tm, "space on/off")
-	time.Sleep(3 * outputPollEvery)
+	// The screen reads one at a time, so at most one read that started
+	// before esc can still land, however late it is scheduled.
 	n := len(f.callsOf(api.MethodRunsOutput))
 	time.Sleep(10 * outputPollEvery)
-	if m := len(f.callsOf(api.MethodRunsOutput)); m != n {
+	if m := len(f.callsOf(api.MethodRunsOutput)); m > n+1 {
 		t.Errorf("still polling after esc: %d calls, then %d", n, m)
 	}
 	finalView(t, tm)
@@ -161,9 +162,18 @@ func TestLiveOutputReopenPollsOnce(t *testing.T) {
 	tm.Send(key("esc"))
 	tm.Send(key("l"))
 	waitCall(t, f, api.MethodRunsOutput, 2)
-	time.Sleep(outputPollEvery * 5 / 2) // two ticks of the open screen
-	if n := len(f.callsOf(api.MethodRunsOutput)); n > 4 {
-		t.Errorf("%d runs.output calls in 2.5 intervals: the closed screen still polls", n)
+	// One screen reads at most once per interval: in elapsed time it makes
+	// at most elapsed/interval+1 calls, plus at most one read already in
+	// flight from before esc if scheduling stalled past one interval; two
+	// screens make about twice as many. Elapsed time is measured, not
+	// assumed: a loaded machine oversleeps.
+	begin := time.Now()
+	n0 := len(f.callsOf(api.MethodRunsOutput))
+	time.Sleep(4 * outputPollEvery)
+	n := len(f.callsOf(api.MethodRunsOutput))
+	elapsed := time.Since(begin)
+	if limit := int(elapsed/outputPollEvery) + 2; n-n0 > limit {
+		t.Errorf("%d runs.output calls in %v (limit %d): the closed screen still polls", n-n0, elapsed, limit)
 	}
 	finalView(t, tm)
 }
@@ -331,8 +341,10 @@ func TestLiveOutputPollKeepsOtherErrors(t *testing.T) {
 	tm := start(t, newAttachModel(f, &execRecorder{}))
 	selectTask(t, tm, order, "factory-coordinator")
 	tm.Send(key("l"))
-	waitText(t, tm, "pane gone")
-	waitText(t, tm, "working") // the next read clears the read's error
+	// One wait for both frames: fastPoll runs every 20 ms, so under load
+	// the error frame and the recovery frame can land in one read, and
+	// waitText drops what it has read.
+	waitTexts(t, tm, "pane gone", "working") // the next read clears the read's error
 	tm.Send(key("a"))
 	waitText(t, tm, "target unreachable")
 	n := len(f.callsOf(api.MethodRunsOutput))
