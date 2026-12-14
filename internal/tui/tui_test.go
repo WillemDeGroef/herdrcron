@@ -26,8 +26,24 @@ func start(t *testing.T, m Model) *teatest.TestModel {
 
 func waitText(t *testing.T, tm *teatest.TestModel, s string) {
 	t.Helper()
-	teatest.WaitFor(t, tm.Output(), func(b []byte) bool { return bytes.Contains(b, []byte(s)) },
-		teatest.WithDuration(waitLimit), teatest.WithCheckInterval(10*time.Millisecond))
+	waitTexts(t, tm, s)
+}
+
+// waitTexts waits until each string in seq has appeared in tm's output, in
+// order, in one WaitFor pass so an earlier wait cannot drain and drop the
+// frame a later wait looks for.
+func waitTexts(t *testing.T, tm *teatest.TestModel, seq ...string) {
+	t.Helper()
+	teatest.WaitFor(t, tm.Output(), func(b []byte) bool {
+		for _, s := range seq {
+			i := bytes.Index(b, []byte(s))
+			if i < 0 {
+				return false
+			}
+			b = b[i+len(s):]
+		}
+		return true
+	}, teatest.WithDuration(waitLimit), teatest.WithCheckInterval(10*time.Millisecond))
 }
 
 func key(s string) tea.KeyMsg {

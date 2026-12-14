@@ -108,8 +108,10 @@ func (d *daemon) editLocked(ctx context.Context, i int, action string, edit func
 		// leave memory on the old task.
 		d.log.Error("task file replaced but directory sync failed", logging.KeyTaskID, old.ID, "err", err)
 	}
-	// Reload rather than patch the entry, so memory matches the file.
-	e := config.LoadTask(d.configDir, old.ID, d.config())
+	// One snapshot for the entry and its version, as on create and update.
+	// Reload rather than patch the entry, so memory matches the file, and
+	// do not re-hash afterwards (a hand edit during SetTask would be pinned).
+	e, v := config.SnapshotTask(d.configDir, old.ID, d.config())
 	d.tasks[i] = e
 	logTask(d.log, e)
 	d.log.Info("task file written", logging.KeyTaskID, e.ID, "action", action,
@@ -119,7 +121,7 @@ func (d *daemon) editLocked(ctx context.Context, i int, action string, edit func
 	if err := d.sched.SetTask(ctx, e); err != nil {
 		d.log.Error("cannot reschedule task", logging.KeyTaskID, e.ID, "err", err)
 	}
-	d.setVersionLocked(e.ID, d.fileVersion(e))
+	d.setVersionLocked(e.ID, v)
 	d.publishTaskLocked(ctx, i)
 	return d.summary(ctx, e)
 }

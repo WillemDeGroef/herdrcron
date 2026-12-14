@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"bytes"
 	"fmt"
 	"reflect"
 	"regexp"
@@ -436,10 +435,7 @@ func TestReconnectsAfterLostStream(t *testing.T) {
 	f.mu.Unlock()
 	// One wait for both frames: a stalled test can read the banner frame and
 	// the re-read frame in one go, and waitText drops what it has read.
-	teatest.WaitFor(t, tm.Output(), func(b []byte) bool {
-		i := bytes.Index(b, []byte("reconnecting"))
-		return i >= 0 && bytes.Contains(b[i:], []byte("added-while-away"))
-	}, teatest.WithDuration(waitLimit), teatest.WithCheckInterval(10*time.Millisecond))
+	waitTexts(t, tm, "reconnecting", "added-while-away")
 	view := finalView(t, tm)
 	if strings.Contains(view, "reconnecting") {
 		t.Errorf("banner stays after reconnect:\n%s", view)
