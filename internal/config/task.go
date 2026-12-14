@@ -498,6 +498,11 @@ func CheckPromptSizeFor(n int64, doneWhen string) string {
 	return fmt.Sprintf("prompt is %d bytes; done_when: signal adds %d bytes of instructions, past the limit of %d %s", n, SignalPromptOverhead, MaxPromptBytes, promptLimitAdvice)
 }
 
+// statFile is os.Stat. A test replaces it so the prompt can change while
+// validation looks at it: the snapshot hashes bytes read before that look,
+// and must not store the earlier verdict under the later hash.
+var statFile = os.Stat
+
 // checkPromptFile reports a problem with prompt_file. A draft's prompt file
 // may be missing or too big: it is replaced with the task, and the caller
 // checks the new prompt text's size.
@@ -505,7 +510,7 @@ func checkPromptFile(promptFile, configDir string, draft bool, doneWhen string) 
 	if promptFile == "" {
 		return "prompt_file is missing"
 	}
-	info, err := os.Stat(PromptPath(promptFile, configDir))
+	info, err := statFile(PromptPath(promptFile, configDir))
 	switch {
 	case errors.Is(err, fs.ErrNotExist) && draft:
 		return ""
