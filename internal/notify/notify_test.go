@@ -232,8 +232,37 @@ func TestBlockedMessageCapsTheMessageAt1000Bytes(t *testing.T) {
 	if !utf8.ValidString(excerpt) {
 		t.Errorf("excerpt is not valid UTF-8: %q", excerpt)
 	}
-	if want := long + "\nDo you want to proceed?"; excerpt != want {
-		t.Errorf("excerpt = %q, want the whole last lines that fit (the first long line dropped whole)", excerpt)
+	// The second long line and the question fit whole. The first long line
+	// does not, and keeps its beginning rather than disappearing.
+	rest := long + "\nDo you want to proceed?"
+	if !strings.HasSuffix(excerpt, rest) || !strings.HasPrefix(excerpt, "é") || !strings.Contains(excerpt, "…\n"+rest) {
+		t.Errorf("excerpt = %q, want the start of the first line, then %q", excerpt, rest)
+	}
+}
+
+// recent-unwrapped joins a wrapped command into one line above the question.
+// That line must not be dropped whole when only the question fits.
+func TestBlockedMessageKeepsTheStartOfALongCommandAboveTheQuestion(t *testing.T) {
+	r := store.Run{ID: "01JRUN", TaskID: "deps", Target: "local", Status: store.StatusBlocked}
+	cmd := "rm -rf " + strings.Repeat("x", 900)
+	pane := "│ Bash command │\n│ " + cmd + " │\n│ Do you want to proceed? │\n│ ❯ 1. Yes │\n│ 2. No │\n"
+	got := notify.BlockedMessage(r, pane)
+	if len(got) > 1000 {
+		t.Errorf("message is %d bytes, want at most 1000", len(got))
+	}
+	if !utf8.ValidString(got) {
+		t.Errorf("message is not valid UTF-8: %q", got)
+	}
+	if !strings.Contains(got, "rm -rf ") || !strings.Contains(got, "Do you want to proceed?") {
+		t.Errorf("BlockedMessage = %q, want the command and the question", got)
+	}
+}
+
+func TestBlockedMessageDoesNotPanicWhenTheHeaderFillsTheCap(t *testing.T) {
+	r := store.Run{ID: "01JRUN", TaskID: strings.Repeat("a", 900), Target: strings.Repeat("b", 200), Status: store.StatusBlocked}
+	got := notify.BlockedMessage(r, "│ rm -rf build │\n│ Do you want to proceed? │\n")
+	if !utf8.ValidString(got) || !strings.Contains(got, "blocked") {
+		t.Errorf("BlockedMessage = %q, want a valid blocked message", got)
 	}
 }
 
