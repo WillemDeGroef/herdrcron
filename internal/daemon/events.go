@@ -87,13 +87,11 @@ func (d *daemon) subscribe(ctx context.Context, _ json.RawMessage) (any, <-chan 
 }
 
 // runChanged is the runner's OnChange: optional notify.command calls
-// (blocked, failed, timeout, lost) and a run.changed publish (via
-// runAmended). OnChange may not take the runner's lock.
+// (failed, timeout, lost; blocked comes from runBlocked) and a run.changed
+// publish (via runAmended). OnChange may not take the runner's lock.
 func (d *daemon) runChanged(run store.Run) {
 	runLog := logging.ForRun(d.log, run.ID, run.TaskID, run.Target)
 	switch run.Status {
-	case store.StatusBlocked:
-		d.notifier.Notify(config.EventBlocked, notify.RunMessage(run), runLog)
 	case store.StatusFailed:
 		d.notifier.Notify(config.EventFailed, notify.RunMessage(run), runLog)
 	case store.StatusTimeout:
@@ -102,6 +100,13 @@ func (d *daemon) runChanged(run store.Run) {
 		d.notifier.Notify(config.EventLost, notify.RunMessage(run), runLog)
 	}
 	d.runAmended(run)
+}
+
+// runBlocked is the runner's OnBlocked: the optional blocked notification,
+// with the last lines of the run's pane ("" when they could not be read).
+func (d *daemon) runBlocked(run store.Run, pane string) {
+	runLog := logging.ForRun(d.log, run.ID, run.TaskID, run.Target)
+	d.notifier.Notify(config.EventBlocked, notify.BlockedMessage(run, pane), runLog)
 }
 
 // runAmended is the runner's OnAmend: an ended run's row changed (its stop

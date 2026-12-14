@@ -63,13 +63,19 @@ func (l *lockedBuffer) Bytes() []byte {
 	return bytes.Clone(l.b.Bytes())
 }
 
-// recordNotify is like daemon.runChanged notifications: blocked and end
-// statuses that notify.on would fire for.
+// recordBlocked is like daemon.runBlocked: the blocked notification, with
+// the pane's last lines.
+func (e *env) recordBlocked(run store.Run, pane string) {
+	e.mu.Lock()
+	e.notes = append(e.notes, notification{config.EventBlocked, notify.BlockedMessage(run, pane)})
+	e.mu.Unlock()
+}
+
+// recordNotify is like daemon.runChanged notifications: end statuses
+// that notify.on would fire for.
 func (e *env) recordNotify(run store.Run) {
 	var event string
 	switch run.Status {
-	case store.StatusBlocked:
-		event = config.EventBlocked
 	case store.StatusFailed:
 		event = config.EventFailed
 	case store.StatusTimeout:
@@ -132,6 +138,7 @@ func (e *env) newRunner() *runner.Runner {
 		// The fake server answers at once or never.
 		ServerStartWait: 50 * time.Millisecond,
 		OnChange:        e.recordNotify,
+		OnBlocked:       e.recordBlocked,
 		OnAmend:         e.onAmend,
 		OnTargetChange: func(st runner.TargetState) {
 			e.mu.Lock()

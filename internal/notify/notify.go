@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/WillemDeGroef/herdrcron/internal/config"
 	"github.com/WillemDeGroef/herdrcron/internal/store"
@@ -123,4 +124,137 @@ func RunMessage(r store.Run) string {
 		what += ": " + r.ExitReason
 	}
 	return fmt.Sprintf("herdrcron: %s %s (target %s, run %s)", r.TaskID, what, r.Target, r.ID)
+}
+
+// paneLines and messageBytes cap a blocked notification: a permission
+// dialog or a question fits, and the whole message stays within the limits
+// of common notifiers (Pushover allows 1024 characters; a byte is never
+// more than a character).
+const (
+	paneLines    = 20
+	messageBytes = 1000
+)
+
+// BlockedMessage is RunMessage for a blocked run, followed by a blank line
+// and the last lines of the agent's pane, so the notification shows what
+// is being asked. Runs of spaces are squeezed (a dialog in a wide terminal
+// pads its rows), trailing blank lines are trimmed, and the pane text is
+// capped at paneLines lines and the whole message at messageBytes bytes,
+// keeping the bottom of the pane. When the next line up does not fit whole,
+// its beginning is kept, so a long command above the question survives.
+// With no pane text it is RunMessage.
+func BlockedMessage(r store.Run, pane string) string {
+	msg := RunMessage(r)
+	if excerpt := paneExcerpt(pane, messageBytes-len(msg)-len("\n\n")); excerpt != "" {
+		msg += "\n\n" + excerpt
+	}
+	return msg
+}
+
+// paneExcerpt is the bottom of pane in at most limit bytes: each line's
+// runs of spaces squeezed to one and its ends trimmed, the trailing blank
+// lines dropped, then the last paneLines lines that fit whole. A line that
+// does not fit whole keeps its beginning, so a long command above the
+// question is not dropped; when nothing below it fits, the end of that one
+// line is kept. limit <= 0 yields "".
+func paneExcerpt(pane string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	lines := strings.Split(pane, "\n")
+	for i, l := range lines {
+		lines[i] = strings.Join(strings.Fields(l), " ")
+	}
+	for len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	if len(lines) > paneLines {
+		lines = lines[len(lines)-paneLines:]
+	}
+	// Keep the whole lines from the bottom that fit.
+	size, start := 0, len(lines)
+	for start > 0 {
+		n := len(lines[start-1])
+		if start < len(lines) {
+			n++ // the newline after it
+		}
+		if size+n > limit {
+			break
+		}
+		size += n
+		start--
+	}
+	if start == len(lines) && start > 0 {
+		// Not even the last line fits: keep its end.
+		return fitTail(lines[start-1], limit)
+	}
+	if start > 0 {
+		// The next line up is the one a wrapped command becomes after
+		// unwrapping. Keep its beginning in whatever budget is left.
+		if head := fitHead(lines[start-1], limit-size-1); head != "" {
+			lines[start-1] = head
+			start--
+		}
+	}
+	return strings.Join(lines[start:], "\n")
+}
+
+// fitHead returns s in at most n bytes, cutting from the end. A cut keeps
+// the beginning and an ellipsis when there is room for one.
+func fitHead(s string, n int) string {
+	if n <= 0 || s == "" {
+		return ""
+	}
+	if len(s) <= n {
+		return s
+	}
+	if p := headBytes(s, n-len("…")); p != "" {
+		return p + "…"
+	}
+	return headBytes(s, n)
+}
+
+// fitTail returns s in at most n bytes, cutting from the start. A cut keeps
+// the end and an ellipsis when there is room for one.
+func fitTail(s string, n int) string {
+	if n <= 0 || s == "" {
+		return ""
+	}
+	if len(s) <= n {
+		return s
+	}
+	if t := tailBytes(s, n-len("…")); t != "" {
+		return "…" + t
+	}
+	return tailBytes(s, n)
+}
+
+// headBytes returns the start of s in at most n bytes, cut at a rune start.
+func headBytes(s string, n int) string {
+	if n <= 0 || s == "" {
+		return ""
+	}
+	if len(s) <= n {
+		return s
+	}
+	i := n
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return s[:i]
+}
+
+// tailBytes returns the end of s in at most n bytes, cut at a rune start.
+func tailBytes(s string, n int) string {
+	if n <= 0 || s == "" {
+		return ""
+	}
+	if len(s) <= n {
+		return s
+	}
+	i := len(s) - n
+	for i < len(s) && !utf8.RuneStart(s[i]) {
+		i++
+	}
+	return s[i:]
 }

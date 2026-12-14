@@ -32,6 +32,14 @@ const (
 	preflightTTL = 10 * time.Minute
 	// tailLines is how many lines of pane output a run keeps.
 	tailLines = 200
+	// blockedReadLines is how many lines of the pane a run that becomes
+	// blocked reads for OnBlocked: far more than the notification keeps,
+	// so the blank rows of a tall screen under a dialog do not crowd it
+	// out. blockedReadTimeout
+	// bounds that read: the poll's context has no deadline, and an ssh
+	// over a dead ControlMaster can hang.
+	blockedReadLines   = 100
+	blockedReadTimeout = 5 * time.Second
 	// donePolls is how many polls in a row must show idle or done.
 	donePolls = 2
 	// defaultShell runs the preflight check on a target without a shell.
@@ -104,6 +112,13 @@ type Options struct {
 	// target answered again. Status and ended_at are as OnChange reported
 	// them; exit_reason and output_tail changed. It must not block.
 	OnAmend func(run store.Run)
+	// OnBlocked, if set, is called after OnChange when a run's stored
+	// status changes to blocked, with the last lines of its pane, or ""
+	// when they cannot be read: the notification never waits on a failed
+	// read. A run recovered as blocked does not change, so it is not
+	// called again. It runs inside a poll with no runner lock held and
+	// must not block.
+	OnBlocked func(run store.Run, pane string)
 	// OnTargetChange, if set, is called when a target's reachability
 	// changes (unknown, reachable, unreachable), with no runner lock held.
 	// It must not block: it runs inside a poll or a run start.
@@ -120,6 +135,7 @@ type Runner struct {
 	onEnd     func(context.Context, store.Run)
 	onChange  func(store.Run)
 	onAmend   func(store.Run)
+	onBlocked func(run store.Run, pane string)
 
 	onTargetChange func(TargetState)
 
@@ -231,6 +247,7 @@ func New(o Options) *Runner {
 	r := &Runner{
 		clock: o.Clock, store: o.Store, cfg: o.Config, configDir: o.ConfigDir, log: o.Log,
 		waitStart: o.ServerStartWait, onEnd: o.OnEnd, onChange: o.OnChange, onAmend: o.OnAmend,
+		onBlocked:      o.OnBlocked,
 		onTargetChange: o.OnTargetChange,
 		targets:        make(map[string]*targetState, len(o.Targets)),
 		workers:        map[string]context.CancelFunc{},
@@ -1077,7 +1094,6 @@ func (r *Runner) pollTarget(ctx context.Context, name string) {
 		ts.mu.Lock()
 		ts.serverUntil = time.Time{}
 		ts.mu.Unlock()
-		ctx = context.WithoutCancel(ctx)
 		for _, a := range runs {
 			r.pollRun(a, func() { r.finish(ctx, ts, a, store.StatusLost, "herdr server not running") })
 		}
@@ -1094,8 +1110,6 @@ func (r *Runner) pollTarget(ctx context.Context, name string) {
 		}
 		return
 	}
-	// A run that ends must be stored even when the daemon stops mid-poll.
-	ctx = context.WithoutCancel(ctx)
 	byID := make(map[string]herdr.PaneInfo, len(panes))
 	for _, p := range panes {
 		byID[p.PaneID] = p
@@ -1257,13 +1271,16 @@ func (r *Runner) track(ctx context.Context, ts *targetState, a *activeRun, p her
 		r.mu.Lock()
 		a.run.Status, a.run.BlockedSince = status, blockedSince
 		r.mu.Unlock()
-		if err := r.store.UpdateRun(ctx, a.run); err != nil {
+		if err := r.store.UpdateRun(context.WithoutCancel(ctx), a.run); err != nil {
 			a.log.Error("cannot store run status", "err", err)
 		} else if statusChanged {
 			// Only a status change is a change for listeners: a blocked
 			// notification goes out on entry, not when a recovered run
 			// first stores its clock.
 			r.changed(a.run)
+			if status == store.StatusBlocked {
+				r.notifyBlocked(ctx, ts, a)
+			}
 		}
 	}
 	// Still skip stopping on a non-blocked sample so an answered run
@@ -1283,6 +1300,29 @@ func (r *Runner) track(ctx context.Context, ts *targetState, a *activeRun, p her
 	case now.Sub(a.run.BlockedSince) >= grace:
 		r.beginStop(a, store.StatusStopped, "blocked for "+config.FormatDuration(grace)+" (on_blocked: stop)")
 	}
+}
+
+// notifyBlocked calls OnBlocked for a run that just became blocked, with
+// the last lines of its pane so the notification shows what is being
+// asked. A read that fails or does not answer in blockedReadTimeout gives
+// no lines; the call is made anyway. It runs with the run lock held, like
+// finish's read: once per change to blocked, and the timeout bounds how
+// long a Stop of this run or the target's next run waits for it.
+func (r *Runner) notifyBlocked(ctx context.Context, ts *targetState, a *activeRun) {
+	if r.onBlocked == nil {
+		return
+	}
+	readCtx, cancel := context.WithTimeout(ctx, blockedReadTimeout)
+	defer cancel()
+	pane, err := ts.herdr.PaneRead(readCtx, a.run.HerdrPane, blockedReadLines)
+	if err != nil {
+		// Quiet when the daemon is stopping, as in markerPresent.
+		if !errors.Is(err, context.Canceled) && !errors.Is(readCtx.Err(), context.Canceled) {
+			a.log.Warn("cannot read the blocked pane", "err", err)
+		}
+		pane = ""
+	}
+	r.onBlocked(a.run, pane)
 }
 
 // markerPresent reports whether the agent of a done_when: signal run has
@@ -1327,6 +1367,9 @@ func (r *Runner) shellAtPrompt(ctx context.Context, ts *targetState, a *activeRu
 // finish runs step 9: it stores the output tail and the end of the run,
 // closes the tab for on_done: close_tab, and deletes the run files (prompt and done marker).
 func (r *Runner) finish(ctx context.Context, ts *targetState, a *activeRun, status, reason string) {
+	// A run that ends must be stored and cleaned up even when the daemon
+	// stops mid-poll.
+	ctx = context.WithoutCancel(ctx)
 	if status != store.StatusLost {
 		tail, err := ts.herdr.PaneRead(ctx, a.run.HerdrPane, tailLines)
 		if err != nil {

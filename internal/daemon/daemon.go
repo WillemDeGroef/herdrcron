@@ -105,7 +105,8 @@ type daemon struct {
 	bg         sync.WaitGroup
 
 	// notifier runs notify.command for configured events; wired from runChanged
-	// so run notifications share one path with subscribe run.changed.
+	// so run notifications share one path with subscribe run.changed, and
+	// from runBlocked for blocked, whose message carries the pane's last lines.
 	notifier *notify.Notifier
 
 	// dirty holds tasks whose runs changed since their state was last
@@ -196,6 +197,7 @@ func Run(ctx context.Context, p paths.Paths, opts Options) error {
 		OnEnd:          func(ctx context.Context, run store.Run) { d.disp.RunEnded(ctx, run) },
 		OnChange:       d.runChanged,
 		OnAmend:        d.runAmended,
+		OnBlocked:      d.runBlocked,
 		OnTargetChange: d.targetChanged,
 	})
 	d.disp = dispatch.New(dispatch.Options{
